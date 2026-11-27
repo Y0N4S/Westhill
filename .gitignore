@@ -1,0 +1,11 @@
+# Large inputs and build outputs (too big for GitHub)
+*.osm.pbf
+*.osm.pbf.md5
+build/
+tools/
+viewer/tiles/
+
+# Local / temporary
+__pycache__/
+*.tmp
+.claude/settings.local.json

@@ -1,0 +1,61 @@
+# Canada Map Explorer
+
+A drill-down map of Canada: **Canada → province → city → neighbourhood → postal code**.
+Every level is a clickable shape. Hover to highlight, click to zoom in and center, Esc to go back up.
+A street map appears only at the postal-code level, where each mapped address is shown.
+
+All shapes are extracted from OpenStreetMap and stored as plain GeoJSON in [`viewer/shapes/`](viewer/shapes).
+
+## Run it
+
+Needs [Node.js](https://nodejs.org/) (no packages to install).
+
+```powershell
+node scripts/serve.js 8080
+```
+
+Then open http://localhost:8080/. Opening `viewer/index.html` directly from disk won't work; the page needs to be served.
+
+The street map at the postal-code level comes from local tiles in `viewer/tiles/canada.pmtiles` if they exist. Otherwise it's loaded online from [OpenFreeMap](https://openfreemap.org).
+
+## Shapes
+
+| Level | File | Source |
+|---|---|---|
+| Canada | `shapes/canada.geojson` | Union of the provinces |
+| Provinces | `shapes/provinces.geojson` | OSM `boundary=administrative`, `admin_level=4` |
+| Cities | `shapes/cities/<PROV>.geojson` | The admin boundary named like the city/town/village inside it (any admin level), plus other municipalities (`admin_level=8`) |
+| Neighbourhoods | `shapes/neighbourhoods/<PROV>/<city>.geojson` | Finer admin boundaries inside a city where they exist. Otherwise, approximate tiles around OSM neighbourhood points. "Rest of …" covers gaps between official districts. |
+| Postal codes | `shapes/postcodes/<PROV>/<city>.geojson` | **Approximate**: the area nearest each postal code's mapped addresses, clipped to its neighbourhood (Canada Post boundaries aren't open data) |
+
+Addresses per postal code are in `viewer/data/addr/<first 3 characters>.json`.
+
+Coverage depends on OpenStreetMap: 97,779 postal codes and about 713,000 addresses are mapped. Places with no postal codes in OSM have none here.
+
+## Rebuild the data
+
+Needs Python 3 with `pip install osmium shapely`, and a Canada extract (6.5 GB) from
+[Geofabrik](https://download.geofabrik.de/north-america/canada.html).
+
+```powershell
+python -P scripts/extract.py canada-latest.osm.pbf build viewer
+```
+
+This takes about 20 minutes. The first pass filters the extract into `build/`; later runs reuse that unless `--refilter` is passed.
+
+### Optional: offline street map
+
+Build `viewer/tiles/canada.pmtiles` with [Planetiler](https://github.com/onthegomap/planetiler) (Java 21+, about 1 hour, about 9 GB), then mark it ready:
+
+```powershell
+java -Xmx3g -jar planetiler.jar --osm_path=canada-latest.osm.pbf --download --output=viewer/tiles/canada.pmtiles
+"ready" | Out-File viewer/tiles/canada.pmtiles.ready
+```
+
+## License and attribution
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the
+[Open Database License](https://opendatacommons.org/licenses/odbl/). The shapes in `viewer/shapes/` and
+`viewer/data/` are derived from it and fall under the same license.
+Libraries: [MapLibre GL JS](https://maplibre.org/) (BSD-3), [PMTiles](https://github.com/protomaps/PMTiles) (BSD-3).
+Fonts: Noto Sans glyphs from [OpenMapTiles fonts](https://github.com/openmaptiles/fonts) (OFL).

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canada Map Explorer</title>
+<link rel="stylesheet" href="lib/maplibre-gl.css">
+<style>
+  :root { --ink: #1f1d1a; --muted: #6f675d; --accent: #c2410c; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+  * { box-sizing: border-box; }
+  html, body, #map { margin: 0; height: 100%; width: 100%; }
+  #hud {
+    position: absolute; top: 14px; left: 14px; z-index: 5; max-width: min(420px, calc(100vw - 80px));
+    background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.08);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); padding: 12px 14px; color: var(--ink);
+  }
+  #crumbs { display: flex; flex-wrap: wrap; gap: 4px; font-size: 12.5px; line-height: 1.5; }
+  #crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  #crumbs a:hover { text-decoration: underline; }
+  #crumbs .sep { color: #b5ab9e; }
+  #here { margin: 4px 0 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
+  #sub { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  #pcsearch { margin-top: 10px; width: 100%; padding: 6px 9px; font: inherit; font-size: 13px; border: 1px solid #d6cfc4; background: #fff; }
+  #pcsearch:focus { outline: 2px solid #f6b48d; border-color: var(--accent); }
+  #tip {
+    position: absolute; z-index: 6; pointer-events: none; display: none; background: #1f1d1a; color: #fff;
+    font-size: 12.5px; padding: 5px 9px; white-space: nowrap; transform: translate(12px, 12px);
+  }
+  #tip b { font-weight: 600; }
+  #tip span { color: #d8d1c5; }
+  #loading { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 5; background: #1f1d1a; color: #fff; padding: 5px 12px; font-size: 12.5px; display: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="hud">
+  <nav id="crumbs"></nav>
+  <h2 id="here">Canada</h2>
+  <p id="sub"></p>
+  <input id="pcsearch" type="search" placeholder="Jump to a postal code, e.g. K1A 0A6" autocomplete="off">
+</div>
+<div id="tip"></div>
+<div id="loading">Loading…</div>
+<script src="lib/pmtiles.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

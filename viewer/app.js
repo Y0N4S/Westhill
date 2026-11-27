@@ -1,0 +1,411 @@
+import * as maplibregl from "./lib/maplibre-gl.mjs";
+import { buildStyle } from "./style.js";
+
+const protocol = new pmtiles.Protocol();
+maplibregl.addProtocol("pmtiles", protocol.tile);
+
+const $ = (id) => document.getElementById(id);
+const fmt = new Intl.NumberFormat("en-CA");
+const plural = (n, word, many = word + "s") => `${fmt.format(n)} ${n === 1 ? word : many}`;
+const PC_RE = /^([A-Za-z]\d[A-Za-z])\s*-?\s*(\d[A-Za-z]\d)$/;
+const WHOLE = "_";              // neighbourhood id for "the whole city" (no neighbourhoods mapped)
+const CANADA = [[-141, 41.6], [-52.6, 70]];
+const PALETTE = ["#e8a87c", "#9cc5a1", "#a9b8e0", "#e6c36a", "#d79fc2", "#8fc9c9", "#c9b38f",
+  "#b7a6db", "#e59a9a", "#a7c97f", "#9fb4c7", "#e2b28b", "#c4a5a5", "#9ed0b8"];
+
+// The four clickable levels, from coarsest to finest.
+const LEVELS = ["prov", "city", "hood", "pc"];
+const NOUN = { prov: ["province", "provinces"], city: ["city", "cities"], hood: ["neighbourhood", "neighbourhoods"], pc: ["postal code", "postal codes"] };
+// Look of each level depending on its role: the level you pick from, its siblings, and the backdrop.
+// Above the postal-code level there is no street map underneath, so the shapes are drawn solid.
+const MODES = {
+  active:   { base: 0.8,  hover: 1,    line: "#ffffff", width: 1.4 },
+  context:  { base: 0.22, hover: 0.5,  line: "#ffffff", width: 0.8 },
+  backdrop: { base: 0.08, hover: 0.22, line: "rgba(255,255,255,0)", width: 0 },
+};
+const SHAPES = "shapes";
+
+// ---------- data ----------
+const cache = new Map();
+async function getJSON(url) {
+  if (!cache.has(url)) {
+    cache.set(url, fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`${url}: ${r.status}`);
+      return r.json();
+    }));
+  }
+  try { return await cache.get(url); } catch (e) { cache.delete(url); throw e; }
+}
+const fc = (features) => ({ type: "FeatureCollection", features });
+const EMPTY = fc([]);
+
+function colorize(collection) {
+  collection.features.forEach((f, i) => { f.properties.color = PALETTE[i % PALETTE.length]; });
+  return collection;
+}
+
+// Keep only the biggest polygon of a multi-part shape so it gets one label.
+function largestPart(f) {
+  const g = f.geometry;
+  if (g.type !== "MultiPolygon") return f;
+  const area = (ring) => Math.abs(ring.reduce((s, [x1, y1], i) => {
+    const [x2, y2] = ring[(i + 1) % ring.length];
+    return s + x1 * y2 - x2 * y1;
+  }, 0));
+  const best = g.coordinates.reduce((a, b) => (area(b[0]) > area(a[0]) ? b : a));
+  return { type: "Feature", properties: f.properties, geometry: { type: "Polygon", coordinates: best } };
+}
+
+// ---------- map ----------
+const LOCAL_TILES = "tiles/canada.pmtiles";
+// The .ready marker is written only after Planetiler finishes, so a half-built file is never used.
+const offline = await fetch(`${LOCAL_TILES}.ready`, { method: "HEAD" }).then((r) => r.ok).catch(() => false);
+const style = offline
+  ? buildStyle(`pmtiles://${LOCAL_TILES}`)
+  : buildStyle("https://tiles.openfreemap.org/planet",
+      '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © OpenStreetMap contributors');
+document.title += offline ? " (offline)" : " (online map)";
+
+const map = new maplibregl.Map({
+  container: "map", style, bounds: CANADA, fitBoundsOptions: { padding: 30 },
+  maxBounds: [[-180, 30], [-20, 85]], attributionControl: { compact: true },
+});
+window.map = map; // handy for poking at the map from the browser console
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
+map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
+
+let path = [null, null, null, null];   // selected id per level
+let data = { prov: EMPTY };            // FeatureCollection currently shown per level
+let hovered = null;                    // { level, id }
+
+let baseLayers = [];   // the street map's layers; shown only at the postal-code level
+function setBasemap(on) {
+  for (const id of baseLayers) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+  map.setPaintProperty("background", "background-color", on ? "#f4f1ea" : "#f7f6f2");
+  for (const id of ["canada-fill", "canada-line"]) map.setLayoutProperty(id, "visibility", on ? "none" : "visible");
+}
+
+map.on("load", async () => {
+  // Street-map layers (everything in the style except the background). Place names stay
+  // hidden for good because our shapes carry their own labels.
+  baseLayers = map.getStyle().layers.map((l) => l.id)
+    .filter((id) => !["background", "place-major", "place-minor"].includes(id));
+  for (const id of ["place-major", "place-minor"]) map.setLayoutProperty(id, "visibility", "none");
+
+  map.addSource("canada", { type: "geojson", data: EMPTY,
+    attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors</a>' });
+  map.addLayer({ id: "canada-fill", type: "fill", source: "canada", paint: { "fill-color": "#e7e2d8" } }, "water-name");
+  map.addLayer({ id: "canada-line", type: "line", source: "canada",
+    paint: { "line-color": "#9b9184", "line-width": 1.2 } }, "water-name");
+  setBasemap(false);
+  getJSON(`${SHAPES}/canada.geojson`).then((d) => map.getSource("canada").setData(d)).catch(() => {});
+
+  for (const L of LEVELS) {
+    map.addSource(L, { type: "geojson", data: EMPTY, promoteId: "id" });
+    map.addSource(`${L}-labels`, { type: "geojson", data: EMPTY });
+  }
+  map.addSource("addr", { type: "geojson", data: EMPTY });
+
+  for (const L of LEVELS) {
+    map.addLayer({ id: `${L}-fill`, type: "fill", source: L, paint: { "fill-color": ["get", "color"] } }, "water-name");
+    map.addLayer({ id: `${L}-line`, type: "line", source: L, layout: { "line-join": "miter" } }, "water-name");
+  }
+  for (const L of LEVELS) {
+    map.addLayer({ id: `${L}-label`, type: "symbol", source: `${L}-labels`,
+      layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-max-width": 8,
+        "text-size": L === "prov" ? 13 : L === "pc" ? 11 : 12, "text-padding": 2 },
+      paint: { "text-color": "#2b2823", "text-halo-color": "rgba(255,255,255,.92)", "text-halo-width": 1.6 } });
+  }
+  map.addLayer({ id: "addr-dot", type: "circle", source: "addr", paint: {
+    "circle-color": "#c2410c", "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.5, 18, 5],
+    "circle-stroke-color": "#fff", "circle-stroke-width": 1.2 } });
+  map.addLayer({ id: "addr-label", type: "symbol", source: "addr", minzoom: 15.5,
+    layout: { "text-field": ["get", "no"], "text-font": ["Noto Sans Regular"], "text-size": 10.5,
+      "text-offset": [0, 0.85], "text-anchor": "top", "text-optional": true },
+    paint: { "text-color": "#7c2d12", "text-halo-color": "#fff", "text-halo-width": 1.4 } });
+
+  wireEvents();
+  while (true) {
+    try {
+      const provs = colorize(await getJSON(`${SHAPES}/provinces.geojson`));
+      for (const f of provs.features) f.properties.id ??= f.properties.code;  // older files only had "code"
+      setLevelData("prov", provs);
+      break;
+    }
+    catch {
+      hud([["Canada"]], "Preparing data…", "Province shapes are still being extracted. This updates by itself.");
+      await new Promise((r) => setTimeout(r, 15000));
+    }
+  }
+  window.addEventListener("hashchange", route);
+  route();
+});
+
+function setLevelData(L, collection) {
+  data[L] = collection;
+  map.getSource(L).setData(collection);
+  map.getSource(`${L}-labels`).setData(fc(collection.features.map(largestPart)));
+}
+
+function setMode(L, mode, filter = null) {
+  const vis = mode ? "visible" : "none";
+  for (const kind of ["fill", "line", "label"]) map.setLayoutProperty(`${L}-${kind}`, "visibility", vis);
+  if (!mode) return;
+  const m = MODES[mode];
+  const sel = ["boolean", ["feature-state", "selected"], false];
+  const hov = ["boolean", ["feature-state", "hover"], false];
+  map.setPaintProperty(`${L}-fill`, "fill-opacity", ["case", sel, 0, hov, m.hover, m.base]);
+  map.setPaintProperty(`${L}-line`, "line-color", ["case", sel, "#1f1d1a", m.line]);
+  map.setPaintProperty(`${L}-line`, "line-width", ["case", sel, 2.2, hov, Math.max(m.width, 1) + 1, m.width]);
+  map.setLayoutProperty(`${L}-label`, "visibility", mode === "active" ? "visible" : "none");
+  for (const kind of ["fill", "line", "label"]) map.setFilter(`${L}-${kind}`, filter);
+}
+
+// ---------- interaction ----------
+const tip = $("tip");
+function shownLevels() {
+  return LEVELS.filter((L) => map.getLayoutProperty(`${L}-fill`, "visibility") !== "none").reverse();
+}
+
+function hitAt(point) {
+  const layers = shownLevels().map((L) => `${L}-fill`);
+  for (const f of map.queryRenderedFeatures(point, { layers })) {
+    const L = f.layer.id.replace("-fill", "");
+    if (path[LEVELS.indexOf(L)] === f.id) continue;      // the selected shape is a frame, not a button
+    return { L, f };
+  }
+  return null;
+}
+
+function setHover(next) {
+  if (hovered && (!next || next.L !== hovered.L || next.f.id !== hovered.id)) {
+    map.setFeatureState({ source: hovered.L, id: hovered.id }, { hover: false });
+    hovered = null;
+  }
+  if (next && !hovered) {
+    hovered = { L: next.L, id: next.f.id };
+    map.setFeatureState({ source: next.L, id: next.f.id }, { hover: true });
+  }
+}
+
+function describe(L, p) {
+  if (L === "prov") return [p.name, p.postcodes ? `${plural(p.cities, "city", "cities")} · ${plural(p.postcodes, "postal code")}` : ""];
+  if (L === "city") return [p.name, [p.hoods ? plural(p.hoods, "neighbourhood") : "", plural(p.postcodes, "postal code")].filter(Boolean).join(" · ")];
+  if (L === "hood") return [p.name, plural(p.postcodes, "postal code")];
+  return [p.name, plural(p.n, "address", "addresses")];
+}
+
+function showTip(e, title, meta) {
+  tip.replaceChildren(Object.assign(document.createElement("b"), { textContent: title }));
+  if (meta) tip.append(Object.assign(document.createElement("span"), { textContent: "  " + meta }));
+  tip.style.left = `${e.point.x}px`;
+  tip.style.top = `${e.point.y}px`;
+  tip.style.display = "block";
+}
+
+function wireEvents() {
+  map.on("mousemove", (e) => {
+    const addr = map.getLayoutProperty("addr-dot", "visibility") !== "none" &&
+      map.queryRenderedFeatures(e.point, { layers: ["addr-dot"] })[0];
+    if (addr) {
+      setHover(null);
+      map.getCanvas().style.cursor = "";
+      return showTip(e, addr.properties.full, "");
+    }
+    const hit = hitAt(e.point);
+    setHover(hit);
+    map.getCanvas().style.cursor = hit ? "pointer" : "";
+    if (hit) showTip(e, ...describe(hit.L, hit.f.properties)); else tip.style.display = "none";
+  });
+  map.on("mouseout", () => { setHover(null); tip.style.display = "none"; });
+
+  map.on("click", (e) => {
+    const hit = hitAt(e.point);
+    if (!hit) return;
+    const { L, f } = hit, i = LEVELS.indexOf(L);
+    const next = path.slice(0, i).concat(f.id);
+    if (L === "city" && !f.properties.hoods) next.push(WHOLE);  // no neighbourhoods: straight to postal codes
+    if (L === "pc") next[2] = f.properties.hood;
+    go(...next);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.target.tagName === "INPUT") return;
+    go(...parentPath());
+  });
+
+  $("pcsearch").addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    const m = PC_RE.exec(e.target.value.trim());
+    if (!m) return invalid(e.target, "Enter a full postal code like K1A 0A6");
+    const pc = `${m[1]} ${m[2]}`.toUpperCase();
+    try {
+      const hit = (await getJSON(`data/addr/${pc.slice(0, 3)}.json`))[pc];
+      if (!hit) throw new Error("missing");
+      e.target.value = "";
+      go(hit.prov, hit.city, hit.hood, pc);
+    } catch { invalid(e.target, `${pc} isn't mapped in OpenStreetMap`); }
+  });
+  $("pcsearch").addEventListener("input", (e) => e.target.setCustomValidity(""));
+}
+
+function invalid(input, msg) { input.setCustomValidity(msg); input.reportValidity(); }
+
+// One level up, skipping the invisible "whole city" step.
+function parentPath() {
+  const p = path.filter(Boolean);
+  p.pop();
+  if (p.at(-1) === WHOLE) p.pop();
+  return p;
+}
+
+// ---------- routing ----------
+function go(...parts) {
+  const h = "#/" + parts.filter(Boolean).map(encodeURIComponent).join("/");
+  if (location.hash === h) route(); else location.hash = h;
+}
+
+let routeToken = 0;
+async function route() {
+  const token = ++routeToken;
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const [prov, city, hood, pc] = [0, 1, 2, 3].map((i) => parts[i] || null);
+  $("loading").style.display = "block";
+  try {
+    const provF = prov && find("prov", prov);
+    if (prov && !provF) throw new Error("no province");
+
+    let cities = EMPTY, cityData = null, citiesPending = false;
+    if (prov) {
+      try { cities = colorize(await getJSON(`${SHAPES}/cities/${prov}.geojson`)); }
+      catch {
+        // City shapes not extracted yet: show the province anyway and look again shortly.
+        if (city) return go(prov);
+        citiesPending = true;
+        setTimeout(() => { if (token === routeToken) route(); }, 15000);
+      }
+    }
+    const cityF = city && cities.features.find((f) => f.id === city || f.properties.id === city);
+    if (city && !cityF) throw new Error("no city");
+    if (city) {
+      const [hoods, postcodes] = await Promise.all([
+        getJSON(`${SHAPES}/neighbourhoods/${prov}/${city}.geojson`),
+        getJSON(`${SHAPES}/postcodes/${prov}/${city}.geojson`)]);
+      cityData = { hoods, postcodes };
+    }
+    if (city && !hood && !cityF.properties.hoods) return go(prov, city, WHOLE);
+    if (token !== routeToken) return;
+
+    path = [prov, city, hood, pc];
+    tip.style.display = "none";
+    setHover(null);
+
+    // Data for every level along the path.
+    setLevelData("city", cities);
+    setLevelData("hood", cityData && hood !== WHOLE ? colorize(cityData.hoods) : EMPTY);
+    setLevelData("pc", cityData ? colorize(cityData.postcodes) : EMPTY);
+
+    // Which levels are visible, and in which role.
+    const visible = LEVELS.filter((L) => L !== "hood" || (city && hood !== WHOLE));
+    const sel = visible.map((L) => path[LEVELS.indexOf(L)]);
+    const depth = sel.filter(Boolean).length;
+    for (const L of LEVELS) {
+      const i = visible.indexOf(L);
+      let mode = null;
+      if (i >= 0 && i <= depth) mode = i === depth ? "active" : i === depth - 1 ? "context" : "backdrop";
+      if (L === "city" && !prov) mode = null;
+      if (L === "hood" && !city) mode = null;
+      if (L === "pc" && !hood) mode = null;
+      setMode(L, mode, L === "pc" && hood ? ["==", ["get", "hood"], hood] : null);
+    }
+    for (const L of LEVELS) {
+      map.removeFeatureState({ source: L });
+      const id = path[LEVELS.indexOf(L)];
+      if (id && id !== WHOLE) map.setFeatureState({ source: L, id }, { selected: true });
+    }
+
+    // Addresses for a selected postal code.
+    let pts = [];
+    if (pc) {
+      const rec = (await getJSON(`data/addr/${pc.slice(0, 3)}.json`).catch(() => ({})))[pc];
+      pts = rec?.pts || [];
+    }
+    const cityName = cityF?.properties.name || "";
+    map.getSource("addr").setData(fc(pts.map(([lon, lat, no, street]) => ({
+      type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] },
+      properties: { no, full: `${[no, street].filter(Boolean).join(" ") || "Address"}, ${cityName} ${pc}` } }))));
+    setBasemap(!!pc);
+    map.setLayoutProperty("addr-dot", "visibility", pc ? "visible" : "none");
+    map.setLayoutProperty("addr-label", "visibility", pc ? "visible" : "none");
+
+    updateHud({ provF, cityF, cityData, hood, pc, pts });
+    if (citiesPending) $("sub").textContent = "City shapes are still being prepared — they'll appear here by themselves. " +
+      "Meanwhile zoom in to explore, or click another province.";
+    const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF;
+    if (target) map.fitBounds(bboxOf(target, !city), { padding: 70, maxZoom: 17.5, duration: 900 });
+    else map.fitBounds(CANADA, { padding: 30, duration: 900 });
+  } catch (err) {
+    console.error(err);
+    hud([["Canada", () => go()]], "Not found", "That place isn't in the extracted data.");
+  } finally {
+    if (token === routeToken) $("loading").style.display = "none";
+  }
+}
+
+function find(L, id) { return data[L].features.find((f) => f.properties.id === id) || null; }
+
+function bboxOf(f, clampToCanada) {
+  let [w, s, e, n] = f.properties.bbox;
+  if (clampToCanada) { w = Math.max(w, -141); s = Math.max(s, 41.6); e = Math.min(e, -52.6); n = Math.min(n, 80); }
+  return [[w, s], [e, n]];
+}
+
+// ---------- HUD ----------
+function hud(crumbs, title, sub) {
+  const nav = $("crumbs");
+  nav.replaceChildren();
+  crumbs.forEach(([label, action], i) => {
+    if (i) nav.append(Object.assign(document.createElement("span"), { className: "sep", textContent: "›" }));
+    const el = document.createElement(action ? "a" : "span");
+    el.textContent = label;
+    if (action) el.onclick = action;
+    nav.append(el);
+  });
+  $("here").textContent = title;
+  $("sub").textContent = sub;
+}
+
+function updateHud({ provF, cityF, cityData, hood, pc, pts }) {
+  const [prov, city] = path;
+  const crumbs = [["Canada", () => go()]];
+  if (provF) crumbs.push([provF.properties.name, () => go(prov)]);
+  if (cityF) crumbs.push([cityF.properties.name, () => go(prov, city, cityF.properties.hoods ? null : WHOLE)]);
+  const hoodF = hood && hood !== WHOLE ? find("hood", hood) : null;
+  if (hoodF) crumbs.push([hoodF.properties.name, () => go(prov, city, hood)]);
+  if (pc) crumbs.push([pc]);
+  crumbs.at(-1)[1] = null;  // current place isn't a link
+
+  if (pc) {
+    const streets = [...new Set(pts.map((a) => a[3]).filter(Boolean))];
+    return hud(crumbs, pc, `${plural(pts.length, "mapped address", "mapped addresses")}` +
+      (streets.length ? ` on ${streets.slice(0, 3).join(", ")}${streets.length > 3 ? ` +${streets.length - 3} more` : ""}` : "") +
+      ". Hover a dot for its address; click a neighbouring shape to move.");
+  }
+  if (hoodF) {
+    const n = cityData.postcodes.features.filter((f) => f.properties.hood === hood).length;
+    return hud(crumbs, hoodF.properties.name, n ? `${plural(n, "postal code")}. Click one to see its addresses.` :
+      "No postal codes are mapped in this neighbourhood yet.");
+  }
+  if (cityF) {
+    const p = cityF.properties;
+    if (!p.hoods) return hud(crumbs, p.name, p.postcodes ? `${plural(p.postcodes, "postal code")}. Click one to see its addresses.` :
+      "No postal codes are mapped here in OpenStreetMap yet.");
+    return hud(crumbs, p.name, `${plural(p.hoods, "neighbourhood")} · ${plural(p.postcodes, "postal code")}. Click a neighbourhood.`);
+  }
+  if (provF) {
+    const p = provF.properties;
+    return hud(crumbs, p.name, `${plural(p.cities || data.city.features.length, "city", "cities")} and municipalities. Click one.`);
+  }
+  const total = data.prov.features.reduce((s, f) => s + (f.properties.postcodes || 0), 0);
+  hud([["Canada"]], "Canada", `Click a province or territory.${total ? ` ${fmt.format(total)} postal codes mapped.` : ""}`);
+}

@@ -526,8 +526,8 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
 }
 
 // ---------- minimap (walk mode) ----------
-// North-up map of the 100 m around the walker (the area's floor map, outline and buildings),
-// with the walker in the middle and an arrow for the facing direction.
+// Map of the 100 m around the walker (the area's floor map, outline and buildings) that turns
+// with them: the way they face is always up, and an "N" on the rim shows where north is.
 const MINI_RADIUS = 100;   // metres from the player to the minimap's edge
 
 function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
@@ -571,8 +571,17 @@ function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
       ctx.fillStyle = "#e9e6df";                   // outside the area
       ctx.fillRect(0, 0, size, size);
 
-      // Metres -> pixels, with the player at the centre.
-      ctx.setTransform(k, 0, 0, k, c - k * pos[0], c + k * pos[1]);
+      // Facing direction on a north-up canvas: local forward (-sin yaw, cos yaw) is (-sin yaw, -cos yaw)
+      // there. Turn the map so that direction points straight up.
+      const heading = Math.atan2(-Math.cos(yaw), -Math.sin(yaw));
+      const turnBy = -Math.PI / 2 - heading;
+
+      // Metres -> pixels: player at the centre, map turned to the player's heading.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.translate(c, c);
+      ctx.rotate(turnBy);
+      ctx.scale(k, k);
+      ctx.translate(-pos[0], pos[1]);
       ctx.save();
       ctx.clip(areaPath, "evenodd");
       ctx.drawImage(mapImage, tx0, -ty1, tx1 - tx0, ty1 - ty0);
@@ -584,10 +593,23 @@ function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
       ctx.stroke(areaPath);
       ctx.restore();
 
-      // The player: view cone and arrow. Local forward (-sin yaw, cos yaw) on the canvas is (-sin yaw, -cos yaw).
+      // North marker on the rim, turning with the map.
+      const north = -Math.PI / 2 + turnBy, rn = c - 11 * dpr;
+      const nx = c + rn * Math.cos(north), ny = c + rn * Math.sin(north);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#1f1d1a";
+      ctx.beginPath();
+      ctx.arc(nx, ny, 8 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `bold ${10 * dpr}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("N", nx, ny + 0.5 * dpr);
+
+      // The player: view cone and arrow, always pointing up.
       ctx.translate(c, c);
-      ctx.rotate(Math.atan2(-Math.cos(yaw), -Math.sin(yaw)));
+      ctx.rotate(-Math.PI / 2);
       ctx.fillStyle = "rgba(194, 65, 12, 0.2)";
       ctx.beginPath();
       ctx.moveTo(0, 0);

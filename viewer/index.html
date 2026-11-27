@@ -81,6 +81,19 @@
     position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
     background: rgba(255, 255, 255, 0.92); border: 2px solid #1f1d1a;
   }
+  #v3-logout {
+    position: absolute; top: 14px; right: 14px; padding: 8px 13px; font: inherit; font-size: 13px;
+    background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  }
+  #v3-logout:hover { color: var(--accent); }
+  #v3-logout[hidden] { display: none; }
+  #v3-mini {
+    position: absolute; right: 14px; top: 60px; width: 170px; height: 170px; pointer-events: none;
+    border: 1px solid rgba(0, 0, 0, 0.18); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  }
+  #v3-mini[hidden] { display: none; }
+  @media (max-width: 600px) { #v3-mini { width: 128px; height: 128px; } }
 </style>
 </head>
 <body>
@@ -104,6 +117,8 @@
   </div>
   <div id="v3-status" role="status"></div>
   <div id="v3-hint"></div>
+  <button id="v3-logout" type="button" hidden>Log out</button>
+  <canvas id="v3-mini" hidden aria-label="Minimap"></canvas>
   <div id="v3-stick" hidden><div id="v3-knob"></div></div>
   <button id="v3-walk" type="button" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><circle cx="12" cy="4" r="2"/><path d="M12 7v7M8 22l4-8 4 8M7 11h10"/></svg>

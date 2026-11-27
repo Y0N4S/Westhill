@@ -16,7 +16,9 @@ const $ = (id) => document.getElementById(id);
 
 let active = null;  // { token, dispose, walk } while the 3D view is open
 
-export async function open3D({ area, title, style, addresses = [] }) {
+// resume: a saved state from get3DState() to restore (e.g. after logging back in).
+// onChange: called when the view's mode changes, so the caller can save it.
+export async function open3D({ area, title, style, addresses = [], resume = null, onChange = () => {} }) {
   close3D();
   $("v3-title").textContent = title;
   $("v3-status").textContent = "Building 3D view…";
@@ -31,10 +33,13 @@ export async function open3D({ area, title, style, addresses = [] }) {
   try {
     const { canvas: mapImage, bounds, buildings, roads } = await renderArea(area, style);
     if (active?.token !== token) return;                       // closed while loading
-    buildScene({ area, mapImage, bounds, buildings, roads, addresses, token });
+    buildScene({ area, mapImage, bounds, buildings, roads, addresses, token, onChange });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
-    hint("Drag to move · two fingers or right-drag to turn · pinch or scroll to zoom");
+    if (resume?.mode === "walk") active.walk.enter(resume);
+    else if (resume?.mode === "overview") active.setOverview(resume);
+    else hint("Drag to move · two fingers or right-drag to turn · pinch or scroll to zoom");
+    onChange();
   } catch (err) {
     console.error(err);
     $("v3-status").textContent = "Couldn't build the 3D view for this area.";
@@ -48,7 +53,14 @@ export function close3D() {
   $("v3-canvas").style.visibility = "hidden";
   $("v3-walk").hidden = true;
   $("v3-stick").hidden = true;
+  $("v3-mini").hidden = true;
   $("view3d").hidden = true;
+}
+
+// The current 3D state, for saving: null when no 3D view is open.
+export function get3DState() {
+  if (!active?.walk) return null;
+  return active.walk.on ? active.walk.state() : active.overviewState();
 }
 
 let hintTimer = 0;
@@ -147,7 +159,7 @@ function shapeFrom(localPolygon) {
   return shape;
 }
 
-function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token, onChange }) {
   const project = makeProjection(area);
   const areaPolys = polygonsOf(area.geometry);
   const areaLocal = areaPolys.map((p) => p.map((ring) => toLocalRing(ring, project)));
@@ -253,8 +265,17 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
     const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
     for (const line of lines) if (line.length > 1) roadLines.push(line.map((c) => project(c)));
   }
-  const walk = makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines, overviewPos });
+  const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, footprints });
+  const walk = makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines, overviewPos, minimap, onChange });
   active.walk = walk;
+  const r1 = (v) => Math.round(v * 10) / 10;
+  active.overviewState = () => ({ mode: "overview",
+    cam: camera.position.toArray().map(r1), target: controls.target.toArray().map(r1) });
+  active.setOverview = ({ cam, target }) => {
+    if (cam?.length === 3) camera.position.fromArray(cam);
+    if (target?.length === 3) controls.target.fromArray(target);
+    controls.update();
+  };
 
   const resize = () => {
     const { clientWidth: w, clientHeight: h } = canvas;
@@ -270,7 +291,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
   const tick = () => {
     frame = requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 0.1);
-    if (walk.on) walk.update(dt); else controls.update();
+    if (walk.on) { walk.update(dt); minimap.draw(walk.pos, walk.yaw()); } else controls.update();
     renderer.render(scene, camera);
     if (!shown) { shown = true; canvas.style.visibility = "visible"; }   // first frame of the new area
   };
@@ -292,7 +313,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
 // Desktop: click to look with the mouse, WASD / arrows to walk, Shift to run, Esc to stop.
 // Phone: left thumb walks (joystick), right thumb looks around.
 // You stay on the area's floor and can't walk through buildings.
-function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines, overviewPos }) {
+function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines, overviewPos, minimap, onChange }) {
   // Grid index of building footprints for quick collision checks.
   const CELL = 20, grid = new Map();
   const cellKey = (cx, cy) => `${cx},${cy}`;
@@ -355,19 +376,31 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
   const mouse = { down: false, x: 0, y: 0 };
   const w = {
     on: false,
-    enter() {
-      const s = spawn();
-      pos[0] = s.p[0]; pos[1] = s.p[1];
-      yaw = s.yaw; pitch = 0;
+    pos,
+    yaw: () => yaw,
+    state: () => ({ mode: "walk", x: Math.round(pos[0] * 10) / 10, y: Math.round(pos[1] * 10) / 10,
+      yaw: Math.round(yaw * 1000) / 1000, pitch: Math.round(pitch * 1000) / 1000 }),
+    // at: a saved walk state to continue from; otherwise start at the area's centre.
+    enter(at = null) {
+      if (at && Number.isFinite(at.x) && Number.isFinite(at.y) && free([at.x, at.y])) {
+        pos[0] = at.x; pos[1] = at.y;
+        yaw = at.yaw || 0; pitch = at.pitch || 0;
+      } else {
+        const s = spawn();
+        pos[0] = s.p[0]; pos[1] = s.p[1];
+        yaw = s.yaw; pitch = 0;
+      }
       controls.enabled = false;
       camera.fov = 70;
       camera.updateProjectionMatrix();
       w.on = true;
       place();
       $("v3-walk-label").textContent = "Stop walking";
+      minimap.show();
       const touch = matchMedia("(pointer: coarse)").matches;
       hint(touch ? "Left thumb to walk · right thumb to look around"
         : "Click to look with the mouse · WASD or arrows to walk · Shift to run · Esc to stop", 8000);
+      onChange();
     },
     exit() {
       w.on = false;
@@ -382,6 +415,8 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
       controls.enabled = true;
       controls.update();
       $("v3-walk-label").textContent = "Walk";
+      minimap.hide();
+      onChange();
     },
     update(dt) {
       let f = 0, s = 0;
@@ -488,4 +523,89 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
   $("v3-walk").onclick = () => (w.on ? w.exit() : w.enter());
   $("v3-walk-label").textContent = "Walk";
   return w;
+}
+
+// ---------- minimap (walk mode) ----------
+// North-up picture of the whole area (its floor map, outline and buildings) with the walker's
+// position and facing direction on top.
+function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
+  const canvas = $("v3-mini");
+  const ctx = canvas.getContext("2d");
+  const base = document.createElement("canvas");
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const poly of areaLocal) for (const [x, y] of poly[0]) {
+    minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+  }
+  let toX = (x) => x, toY = (y) => y, dpr = 1, size = 0;
+
+  function layout() {
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    size = Math.round((canvas.clientWidth || 170) * dpr);
+    if (canvas.width === size && base.width === size) return;
+    canvas.width = canvas.height = base.width = base.height = size;
+    const pad = 8 * dpr, w = Math.max(maxX - minX, 1), h = Math.max(maxY - minY, 1);
+    const scale = (size - 2 * pad) / Math.max(w, h);
+    const ox = pad + (size - 2 * pad - w * scale) / 2, oy = pad + (size - 2 * pad - h * scale) / 2;
+    toX = (x) => ox + (x - minX) * scale;
+    toY = (y) => oy + (maxY - y) * scale;
+
+    const b = base.getContext("2d");
+    b.clearRect(0, 0, size, size);
+    b.fillStyle = "rgba(247, 246, 242, 0.94)";
+    b.fillRect(0, 0, size, size);
+    const areaPath = new Path2D();
+    for (const poly of areaLocal) for (const ring of poly) {
+      ring.forEach(([x, y], i) => (i ? areaPath.lineTo(toX(x), toY(y)) : areaPath.moveTo(toX(x), toY(y))));
+      areaPath.closePath();
+    }
+    b.save();
+    b.clip(areaPath, "evenodd");
+    const [tx0, ty0, tx1, ty1] = texBounds;
+    b.drawImage(mapImage, toX(tx0), toY(ty1), (tx1 - tx0) * scale, (ty1 - ty0) * scale);
+    b.fillStyle = "#a99c88";
+    const bld = new Path2D();
+    for (const ring of footprints) {
+      ring.forEach(([x, y], i) => (i ? bld.lineTo(toX(x), toY(y)) : bld.moveTo(toX(x), toY(y))));
+      bld.closePath();
+    }
+    b.fill(bld);
+    b.restore();
+    b.strokeStyle = "#1f1d1a";
+    b.lineWidth = 1.5 * dpr;
+    b.stroke(areaPath);
+  }
+
+  return {
+    show() { canvas.hidden = false; layout(); },
+    hide() { canvas.hidden = true; },
+    draw(pos, yaw) {
+      if (canvas.hidden) return;
+      layout();
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(base, 0, 0);
+      // Facing direction on the minimap (x right, y down): local forward is (-sin yaw, cos yaw).
+      const angle = Math.atan2(-Math.cos(yaw), -Math.sin(yaw));
+      ctx.save();
+      ctx.translate(toX(pos[0]), toY(pos[1]));
+      ctx.rotate(angle);
+      ctx.fillStyle = "rgba(194, 65, 12, 0.2)";             // what you can see
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 30 * dpr, -0.6, 0.6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#c2410c";                            // you
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(9 * dpr, 0);
+      ctx.lineTo(-6 * dpr, 6 * dpr);
+      ctx.lineTo(-3 * dpr, 0);
+      ctx.lineTo(-6 * dpr, -6 * dpr);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    },
+  };
 }

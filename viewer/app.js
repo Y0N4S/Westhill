@@ -1,6 +1,6 @@
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 import { buildStyle } from "./style.js";
-import { requireUser, logOut, saveActivity } from "./auth.js";
+import { requireUser, logOut, saveActivity, setExtraState } from "./auth.js";
 
 // Accounts: signed-out visitors go to the login page; a returning user with no place in the
 // address continues where they left off.
@@ -10,7 +10,16 @@ if (user) {
   if (!location.hash && last && last.startsWith("#/")) history.replaceState(null, "", last);
   document.getElementById("account").hidden = false;
   document.getElementById("account").title = `Signed in as ${user.email}`;
-  document.getElementById("account").addEventListener("click", logOut);
+  // Log out from the map or from either 3D mode, saving where the user is first.
+  const doLogOut = () => logOut(user, location.hash || "#/", document.getElementById("here").textContent);
+  document.getElementById("account").addEventListener("click", doLogOut);
+  document.getElementById("v3-logout").hidden = false;
+  document.getElementById("v3-logout").addEventListener("click", doLogOut);
+  // Every save also records the 3D view, if one is open, so it can be reopened next time.
+  setExtraState(() => {
+    const s = view3d?.get3DState();
+    return { last_3d: s ? { path: location.hash || "#/", ...s } : null };
+  });
 }
 
 const protocol = new pmtiles.Protocol();
@@ -278,15 +287,21 @@ function wireEvents() {
   });
   $("back").addEventListener("click", () => go(...parentPath()));
 
-  $("btn3d").addEventListener("click", async () => {
-    if (!current3D) return;
-    const { open3D } = await import("./view3d.js");   // loaded only when first used
-    open3D({ ...current3D, style });
-  });
+  $("btn3d").addEventListener("click", () => open3DView());
   $("v3-close").addEventListener("click", close3DView);
 }
 
 let current3D = null;   // { area, title, addresses } for the place on screen, when it has a 3D view
+let view3d = null;      // the 3D module, loaded the first time it's used
+// A 3D view saved at the last log-out (or when the app was closed), reopened once on arrival.
+let resume3D = user?.user_metadata?.last_3d || null;
+
+async function open3DView(resume = null) {
+  if (!current3D) return;
+  view3d ??= await import("./view3d.js");
+  const save = () => saveActivity(user, location.hash || "#/", current3D?.title || $("here").textContent);
+  view3d.open3D({ ...current3D, style, resume, onChange: save });
+}
 async function close3DView() {
   if ($("view3d").hidden) return;
   (await import("./view3d.js")).close3D();
@@ -395,6 +410,11 @@ async function route() {
     // 3D view: offered for a neighbourhood (or a town without neighbourhoods) and a postal code.
     current3D = area ? { area, title: name, addresses: pts } : null;
     $("btn3d").hidden = !current3D;
+    if (resume3D) {
+      const r = resume3D;
+      resume3D = null;
+      if (r.path === (location.hash || "#/") && current3D) open3DView(r);
+    }
     const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF;
     if (target) map.fitBounds(bboxOf(target, !city), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
     else map.fitBounds(CANADA, { padding: padding(), duration: 900 });

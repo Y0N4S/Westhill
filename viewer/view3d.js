@@ -1,6 +1,7 @@
 // 3D view of one area (a neighbourhood or postal code): the street map of that area is
 // rendered off-screen and laid on the floor, cut to the area's shape, and the area's
-// buildings are extruded from the same map data. Nothing outside the area is used.
+// buildings are extruded from the same map data. Neighbouring areas show as plain ground; walking
+// onto one loads that area in turn.
 // Two ways to look around: an overview (drag / turn / zoom) and a first-person walk.
 import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
@@ -14,41 +15,82 @@ const EYE = 1.7;                   // first-person eye height (metres)
 const WALK = 1.6, RUN = 6;         // metres per second
 const $ = (id) => document.getElementById(id);
 
-let active = null;  // { token, dispose, walk } while the 3D view is open
+let active = null;     // { dispose, walk, ... } while the 3D view is open
+let loadToken = null;  // the area being built; a newer open3D() or close3D() cancels it
 
-// resume: a saved state from get3DState() to restore (e.g. after logging back in).
+// Keyboard / touch input, kept outside the walker so it carries over when walking into the next area.
+const input = {
+  keys: new Set(),
+  stick: { id: null, x0: 0, y0: 0, dx: 0, dy: 0 },
+  look: { id: null, x: 0, y: 0 },
+  mouse: { down: false, x: 0, y: 0 },
+};
+function resetInput() {
+  input.keys.clear();
+  input.stick.id = input.look.id = null;
+  input.stick.dx = input.stick.dy = 0;
+  input.mouse.down = false;
+  $("v3-stick").hidden = true;
+}
+
+// resume: a saved state from get3DState() to restore (e.g. after logging back in), or, with
+//   seamless: true, a walk carried over from the neighbouring area (lon/lat instead of x/y).
+// neighbours: [{ geometry, title, path }] areas sharing a boundary that the walker can step into.
 // onChange: called when the view's mode changes, so the caller can save it.
-export async function open3D({ area, title, style, addresses = [], resume = null, onChange = () => {} }) {
-  close3D();
-  $("v3-title").textContent = title;
-  $("v3-status").textContent = "Building 3D view…";
-  $("v3-status").hidden = false;
-  $("v3-hint").hidden = true;
-  $("v3-walk").hidden = true;
-  $("v3-canvas").style.visibility = "hidden";   // never show the previous area while this one builds
-  $("view3d").hidden = false;
+// onCross(neighbour, walkState): the walker stepped into a neighbour.
+export async function open3D({ area, title, style, addresses = [], neighbours = [], resume = null,
+  onChange = () => {}, onCross = () => {} }) {
   const token = {};
-  active = { token, dispose() {} };
+  // Walking on from the area next door: keep the current scene on screen while the next one builds.
+  const seamless = !!(resume?.seamless && active?.walk?.on);
+  if (seamless) {
+    $("v3-status").textContent = `Walking into ${title}…`;
+    $("v3-status").hidden = false;
+  } else {
+    close3D();
+    $("v3-title").textContent = title;
+    $("v3-status").textContent = "Building 3D view…";
+    $("v3-status").hidden = false;
+    $("v3-hint").hidden = true;
+    $("v3-walk").hidden = true;
+    $("v3-canvas").style.visibility = "hidden";   // never show the previous area while this one builds
+    $("view3d").hidden = false;
+    active = { dispose() {} };
+  }
+  loadToken = token;
 
   try {
     const { canvas: mapImage, bounds, buildings, roads } = await renderArea(area, style);
-    if (active?.token !== token) return;                       // closed while loading
-    buildScene({ area, mapImage, bounds, buildings, roads, addresses, token, onChange });
+    if (loadToken !== token || !active) return;               // closed or replaced while loading
+    if (seamless) active.dispose(true);                       // keep pointer lock and held keys
+    active = { dispose() {} };
+    $("v3-title").textContent = title;
+    buildScene({ area, mapImage, bounds, buildings, roads, addresses, neighbours, onChange, onCross });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
-    if (resume?.mode === "walk") active.walk.enter(resume);
-    else if (resume?.mode === "overview") active.setOverview(resume);
+    if (resume?.mode === "walk") {
+      const at = resume.lon != null ? { ...resume, ...xyOf(active.project([resume.lon, resume.lat])) } : resume;
+      active.walk.enter(at);
+      if (seamless) hint(title, 2500);
+    } else if (resume?.mode === "overview") active.setOverview(resume);
     else hint("Drag to move · two fingers or right-drag to turn · pinch or scroll to zoom");
     onChange();
   } catch (err) {
     console.error(err);
-    $("v3-status").textContent = "Couldn't build the 3D view for this area.";
+    if (seamless && active?.walk) {
+      active.walk.unfreeze();
+      hint(`Couldn't load ${title}.`, 4000);
+      $("v3-status").hidden = true;
+    } else $("v3-status").textContent = "Couldn't build the 3D view for this area.";
   }
 }
+const xyOf = ([x, y]) => ({ x, y });
 
 export function close3D() {
+  loadToken = null;
   if (!active) return;
   active.dispose();
+  resetInput();
   active = null;
   $("v3-canvas").style.visibility = "hidden";
   $("v3-walk").hidden = true;
@@ -87,7 +129,10 @@ function makeProjection(area) {
   const [w, s, e, n] = area.properties.bbox;
   const cx = mercX((w + e) / 2), cy = mercY((s + n) / 2);
   const k = Math.cos(((s + n) / 2) * Math.PI / 180);  // Mercator metres -> ground metres
-  return ([lon, lat]) => [(mercX(lon) - cx) * k, (mercY(lat) - cy) * k];
+  const project = ([lon, lat]) => [(mercX(lon) - cx) * k, (mercY(lat) - cy) * k];
+  project.inverse = ([x, y]) => [((x / k + cx) / R) * 180 / Math.PI,
+    (2 * Math.atan(Math.exp((y / k + cy) / R)) - Math.PI / 2) * 180 / Math.PI];
+  return project;
 }
 
 const polygonsOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []);
@@ -159,10 +204,12 @@ function shapeFrom(localPolygon) {
   return shape;
 }
 
-function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token, onChange }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neighbours, onChange, onCross }) {
   const project = makeProjection(area);
   const areaPolys = polygonsOf(area.geometry);
   const areaLocal = areaPolys.map((p) => p.map((ring) => toLocalRing(ring, project)));
+  const nbLocal = neighbours.map((nb) => ({ nb,
+    polys: polygonsOf(nb.geometry).map((p) => p.map((ring) => toLocalRing(ring, project))) }));
   const canvas = $("v3-canvas");
   // Logarithmic depth keeps the floor, slab and building bases from flickering against each other.
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
@@ -205,6 +252,15 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
   slabGeo.rotateX(-Math.PI / 2);
   slabGeo.translate(0, -depth - 0.3, 0);
   scene.add(new THREE.Mesh(slabGeo, keep(new THREE.MeshLambertMaterial({ color: "#cdc3b4" }))));
+
+  // Neighbouring areas as plain ground, so it's clear where you can walk on to (their map loads
+  // when you step onto them). Kept a little lower, so the area's own floor always wins at the edge.
+  if (nbLocal.length) {
+    const nbGeo = keep(new THREE.ShapeGeometry(nbLocal.flatMap((n) => n.polys.map(shapeFrom))));
+    nbGeo.rotateX(-Math.PI / 2);
+    nbGeo.translate(0, -0.08, 0);
+    scene.add(new THREE.Mesh(nbGeo, keep(new THREE.MeshBasicMaterial({ color: "#d3ccbf" }))));
+  }
 
   // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
   const seen = new Set(), parts = [], footprints = [];
@@ -265,9 +321,11 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
     const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
     for (const line of lines) if (line.length > 1) roadLines.push(line.map((c) => project(c)));
   }
-  const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, footprints });
-  const walk = makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines, overviewPos, minimap, onChange });
+  const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
+  const walk = makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, overviewPos,
+    minimap, onChange, project, onCross });
   active.walk = walk;
+  active.project = project;
   const r1 = (v) => Math.round(v * 10) / 10;
   active.overviewState = () => ({ mode: "overview",
     cam: camera.position.toArray().map(r1), target: controls.target.toArray().map(r1) });
@@ -297,10 +355,10 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
   };
   tick();
 
-  if (active?.token !== token) { cancelAnimationFrame(frame); return; }
-  active.dispose = () => {
+  // keepInput: walking on into the next area, so pointer lock and held keys stay as they are.
+  active.dispose = (keepInput = false) => {
     cancelAnimationFrame(frame);
-    walk.dispose();
+    walk.dispose(keepInput);
     removeEventListener("resize", resize);
     controls.stopListenToKeyEvents?.();
     controls.dispose();
@@ -312,8 +370,10 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, token
 // ---------- first-person walking ----------
 // Desktop: click to look with the mouse, WASD / arrows to walk, Shift to run, Esc to stop.
 // Phone: left thumb walks (joystick), right thumb looks around.
-// You stay on the area's floor and can't walk through buildings.
-function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines, overviewPos, minimap, onChange }) {
+// You can't walk through buildings. The area's edge is a wall except where it is shared with a
+// neighbouring area: stepping across there walks you on into that area.
+function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, overviewPos, minimap,
+  onChange, project, onCross }) {
   // Grid index of building footprints for quick collision checks.
   const CELL = 20, grid = new Map();
   const cellKey = (cx, cy) => `${cx},${cy}`;
@@ -330,7 +390,19 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
   });
   const inBuilding = (p) => (grid.get(cellKey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL))) || [])
     .some((i) => insideRing(p, footprints[i]));
-  const free = (p) => insideArea(p, areaLocal) && !inBuilding(p);
+  const free = (p) => insideArea(p, areaLocal) && !inBuilding(p);                 // in this area
+  const neighbourAt = (p) => nbLocal.find((n) => insideArea(p, n.polys));
+  const walkable = (p) => !inBuilding(p) && (insideArea(p, areaLocal) || !!neighbourAt(p));
+  function nearestFree(p) {
+    if (free(p)) return p;
+    for (let r = 0.5; r <= 30; r += 0.5) {
+      for (let t = 0; t < 16; t++) {
+        const q = [p[0] + r * Math.cos(t * Math.PI / 8), p[1] + r * Math.sin(t * Math.PI / 8)];
+        if (free(q)) return q;
+      }
+    }
+    return null;
+  }
 
   // Spawn: the centre of the area (its biggest piece). If a street runs within 150 m of it,
   // stand on the closest point of that street, facing along it; otherwise the nearest open spot.
@@ -369,11 +441,10 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
   }
 
   let yaw = 0, pitch = 0;
+  let frozen = false;                       // stepped into a neighbour: wait here while it loads
   const pos = [0, 0];                       // local metres (x east, y north)
-  const keys = new Set();
-  const stick = { id: null, x0: 0, y0: 0, dx: 0, dy: 0 };
-  const look = { id: null, x: 0, y: 0 };
-  const mouse = { down: false, x: 0, y: 0 };
+  const lastInside = [0, 0];
+  const { keys, stick, look, mouse } = input;
   const w = {
     on: false,
     pos,
@@ -382,8 +453,9 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
       yaw: Math.round(yaw * 1000) / 1000, pitch: Math.round(pitch * 1000) / 1000 }),
     // at: a saved walk state to continue from; otherwise start at the area's centre.
     enter(at = null) {
-      if (at && Number.isFinite(at.x) && Number.isFinite(at.y) && free([at.x, at.y])) {
-        pos[0] = at.x; pos[1] = at.y;
+      const p = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? nearestFree([at.x, at.y]) : null;
+      if (p) {
+        pos[0] = p[0]; pos[1] = p[1];
         yaw = at.yaw || 0; pitch = at.pitch || 0;
       } else {
         const s = spawn();
@@ -394,13 +466,22 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
       camera.fov = 70;
       camera.updateProjectionMatrix();
       w.on = true;
+      frozen = false;
+      lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();
       $("v3-walk-label").textContent = "Stop walking";
       minimap.show();
-      const touch = matchMedia("(pointer: coarse)").matches;
-      hint(touch ? "Left thumb to walk · right thumb to look around"
-        : "Click to look with the mouse · WASD or arrows to walk · Shift to run · Esc to stop", 8000);
+      if (!at?.seamless) {
+        const touch = matchMedia("(pointer: coarse)").matches;
+        hint(touch ? "Left thumb to walk · right thumb to look around"
+          : "Click to look with the mouse · WASD or arrows to walk · Shift to run · Esc to stop", 8000);
+      }
       onChange();
+    },
+    // The neighbour couldn't be loaded: step back into this area and carry on.
+    unfreeze() {
+      frozen = false;
+      pos[0] = lastInside[0]; pos[1] = lastInside[1];
     },
     exit() {
       w.on = false;
@@ -434,19 +515,28 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
         }
       }
       const len = Math.hypot(f, s);
-      if (len > 0) {
+      if (len > 0 && !frozen) {
         f /= len; s /= len;
         // Facing direction on the ground: yaw 0 = north (+y local).
         const dx = (Math.sin(-yaw) * f + Math.cos(yaw) * s) * speed * dt;
         const dy = (Math.cos(yaw) * f + Math.sin(yaw) * s) * speed * dt;
         // Slide along walls: try both axes, then each one alone.
-        if (free([pos[0] + dx, pos[1] + dy])) { pos[0] += dx; pos[1] += dy; }
-        else if (free([pos[0] + dx, pos[1]])) pos[0] += dx;
-        else if (free([pos[0], pos[1] + dy])) pos[1] += dy;
+        if (walkable([pos[0] + dx, pos[1] + dy])) { pos[0] += dx; pos[1] += dy; }
+        else if (walkable([pos[0] + dx, pos[1]])) pos[0] += dx;
+        else if (walkable([pos[0], pos[1] + dy])) pos[1] += dy;
+        if (insideArea(pos, areaLocal)) { lastInside[0] = pos[0]; lastInside[1] = pos[1]; }
+        else {
+          const n = neighbourAt(pos);
+          if (n) {
+            frozen = true;
+            const [lon, lat] = project.inverse(pos);
+            onCross(n.nb, { mode: "walk", lon, lat, yaw, pitch, seamless: true });
+          }
+        }
       }
       place();
     },
-    dispose() {
+    dispose(keepInput = false) {
       removeEventListener("keydown", onKeyDown);
       removeEventListener("keyup", onKeyUp);
       canvas.removeEventListener("pointerdown", onDown);
@@ -455,7 +545,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
       removeEventListener("pointercancel", onUp);
       document.removeEventListener("mousemove", onLockedMove);
       $("v3-walk").onclick = null;
-      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      if (!keepInput && document.pointerLockElement === canvas) document.exitPointerLock();
     },
   };
 
@@ -530,7 +620,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
 // with them: the way they face is always up, and an "N" on the rim shows where north is.
 const MINI_RADIUS = 100;   // metres from the player to the minimap's edge
 
-function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
+function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
   const canvas = $("v3-mini");
   const ctx = canvas.getContext("2d");
   // Paths in local metres, with y flipped to the canvas convention (north = up = -y).
@@ -540,6 +630,8 @@ function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
   };
   const areaPath = new Path2D();
   for (const poly of areaLocal) for (const ring of poly) ringTo(areaPath, ring);
+  const nbPath = new Path2D();   // neighbouring areas you can walk on into
+  for (const n of nbLocal) for (const poly of n.polys) for (const ring of poly) ringTo(nbPath, ring);
   const bldPath = new Path2D();
   for (const ring of footprints) ringTo(bldPath, ring);
   const [tx0, ty0, tx1, ty1] = texBounds;
@@ -582,6 +674,11 @@ function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
       ctx.rotate(turnBy);
       ctx.scale(k, k);
       ctx.translate(-pos[0], pos[1]);
+      ctx.fillStyle = "#d3ccbf";
+      ctx.fill(nbPath, "evenodd");
+      ctx.strokeStyle = "#8a8274";
+      ctx.lineWidth = (1 * dpr) / k;
+      ctx.stroke(nbPath);
       ctx.save();
       ctx.clip(areaPath, "evenodd");
       ctx.drawImage(mapImage, tx0, -ty1, tx1 - tx0, ty1 - ty0);

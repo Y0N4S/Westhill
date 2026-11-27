@@ -295,12 +295,29 @@ let current3D = null;   // { area, title, addresses } for the place on screen, w
 let view3d = null;      // the 3D module, loaded the first time it's used
 // A 3D view saved at the last log-out (or when the app was closed), reopened once on arrival.
 let resume3D = user?.user_metadata?.last_3d || null;
+// Walking in 3D across into a neighbouring area: the walk to carry on with there.
+let crossing = null;
 
 async function open3DView(resume = null) {
   if (!current3D) return;
   view3d ??= await import("./view3d.js");
   const save = () => saveActivity(user, location.hash || "#/", current3D?.title || $("here").textContent);
-  view3d.open3D({ ...current3D, style, resume, onChange: save });
+  const onCross = (nb, walkState) => { crossing = walkState; go(...nb.path); };
+  view3d.open3D({ ...current3D, style, resume, onChange: save, onCross });
+}
+
+// Areas of the same level that touch this one (other neighbourhoods of the city, or other postal
+// codes of the city), with the path to each, so 3D walking can carry on into them.
+function neighboursOf(L, area) {
+  const [w, s, e, n] = area.properties.bbox, eps = 1e-4;
+  const [prov, city] = path;
+  return data[L].features
+    .filter((f) => {
+      const [a, b, c, d] = f.properties.bbox;
+      return f !== area && a <= e + eps && c >= w - eps && b <= n + eps && d >= s - eps;
+    })
+    .map((f) => ({ geometry: f.geometry, title: L === "pc" ? f.properties.id : f.properties.name,
+      path: L === "pc" ? [prov, city, f.properties.hood, f.properties.id] : [prov, city, f.properties.id] }));
 }
 async function close3DView() {
   if ($("view3d").hidden) return;
@@ -325,7 +342,9 @@ function go(...parts) {
 let routeToken = 0;
 async function route() {
   const token = ++routeToken;
-  close3DView();   // moving to another place (e.g. the phone's back button) leaves the 3D view
+  // Moving to another place (e.g. the phone's back button) leaves the 3D view, unless it's the
+  // walker stepping into the next area.
+  if (!crossing) close3DView();
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   const [prov, city, hood, pc] = [0, 1, 2, 3].map((i) => parts[i] || null);
   $("loading").style.display = "block";
@@ -413,9 +432,14 @@ async function route() {
     hud(name);
     saveActivity(user, location.hash || "#/", name);
     // 3D view: offered for a neighbourhood (or a town without neighbourhoods) and a postal code.
-    current3D = area ? { area, title: name, addresses: pts } : null;
+    const level = pc ? "pc" : hood !== WHOLE ? "hood" : null;   // a whole town: its edge is the city's
+    current3D = area ? { area, title: name, addresses: pts, neighbours: level ? neighboursOf(level, area) : [] } : null;
     $("btn3d").hidden = !current3D;
-    if (resume3D) {
+    if (crossing) {
+      const r = crossing;
+      crossing = null;
+      if (current3D) open3DView(r); else close3DView();
+    } else if (resume3D) {
       const r = resume3D;
       resume3D = null;
       if (r.path === (location.hash || "#/") && current3D) open3DView(r);
@@ -425,6 +449,7 @@ async function route() {
     else map.fitBounds(CANADA, { padding: padding(), duration: 900 });
   } catch (err) {
     console.error(err);
+    if (crossing) { crossing = null; close3DView(); }
     path = [null, null, null, null];
     hud("Not found");
     $("back").hidden = false;   // goes back to Canada

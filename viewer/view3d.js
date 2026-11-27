@@ -526,86 +526,86 @@ function makeWalker({ camera, canvas, controls, areaLocal, footprints, roadLines
 }
 
 // ---------- minimap (walk mode) ----------
-// North-up picture of the whole area (its floor map, outline and buildings) with the walker's
-// position and facing direction on top.
+// North-up map of the 100 m around the walker (the area's floor map, outline and buildings),
+// with the walker in the middle and an arrow for the facing direction.
+const MINI_RADIUS = 100;   // metres from the player to the minimap's edge
+
 function makeMinimap({ mapImage, texBounds, areaLocal, footprints }) {
   const canvas = $("v3-mini");
   const ctx = canvas.getContext("2d");
-  const base = document.createElement("canvas");
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const poly of areaLocal) for (const [x, y] of poly[0]) {
-    minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
-  }
-  let toX = (x) => x, toY = (y) => y, dpr = 1, size = 0;
+  // Paths in local metres, with y flipped to the canvas convention (north = up = -y).
+  const ringTo = (path, ring) => {
+    ring.forEach(([x, y], i) => (i ? path.lineTo(x, -y) : path.moveTo(x, -y)));
+    path.closePath();
+  };
+  const areaPath = new Path2D();
+  for (const poly of areaLocal) for (const ring of poly) ringTo(areaPath, ring);
+  const bldPath = new Path2D();
+  for (const ring of footprints) ringTo(bldPath, ring);
+  const [tx0, ty0, tx1, ty1] = texBounds;
 
+  let size = 0, dpr = 1, last = "";
   function layout() {
     dpr = Math.min(devicePixelRatio || 1, 2);
-    size = Math.round((canvas.clientWidth || 170) * dpr);
-    if (canvas.width === size && base.width === size) return;
-    canvas.width = canvas.height = base.width = base.height = size;
-    const pad = 8 * dpr, w = Math.max(maxX - minX, 1), h = Math.max(maxY - minY, 1);
-    const scale = (size - 2 * pad) / Math.max(w, h);
-    const ox = pad + (size - 2 * pad - w * scale) / 2, oy = pad + (size - 2 * pad - h * scale) / 2;
-    toX = (x) => ox + (x - minX) * scale;
-    toY = (y) => oy + (maxY - y) * scale;
-
-    const b = base.getContext("2d");
-    b.clearRect(0, 0, size, size);
-    b.fillStyle = "rgba(247, 246, 242, 0.94)";
-    b.fillRect(0, 0, size, size);
-    const areaPath = new Path2D();
-    for (const poly of areaLocal) for (const ring of poly) {
-      ring.forEach(([x, y], i) => (i ? areaPath.lineTo(toX(x), toY(y)) : areaPath.moveTo(toX(x), toY(y))));
-      areaPath.closePath();
-    }
-    b.save();
-    b.clip(areaPath, "evenodd");
-    const [tx0, ty0, tx1, ty1] = texBounds;
-    b.drawImage(mapImage, toX(tx0), toY(ty1), (tx1 - tx0) * scale, (ty1 - ty0) * scale);
-    b.fillStyle = "#a99c88";
-    const bld = new Path2D();
-    for (const ring of footprints) {
-      ring.forEach(([x, y], i) => (i ? bld.lineTo(toX(x), toY(y)) : bld.moveTo(toX(x), toY(y))));
-      bld.closePath();
-    }
-    b.fill(bld);
-    b.restore();
-    b.strokeStyle = "#1f1d1a";
-    b.lineWidth = 1.5 * dpr;
-    b.stroke(areaPath);
+    const s = Math.round((canvas.clientWidth || 170) * dpr);
+    if (s !== size) { size = canvas.width = canvas.height = s; last = ""; }
   }
 
   return {
-    show() { canvas.hidden = false; layout(); },
+    show() { canvas.hidden = false; layout(); last = ""; },
     hide() { canvas.hidden = true; },
     draw(pos, yaw) {
       if (canvas.hidden) return;
       layout();
+      const key = `${pos[0].toFixed(2)},${pos[1].toFixed(2)},${yaw.toFixed(3)},${size}`;
+      if (key === last) return;           // only redraw when you've moved or turned
+      last = key;
+      const c = size / 2, k = c / MINI_RADIUS;   // pixels per metre
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, size, size);
-      ctx.drawImage(base, 0, 0);
-      // Facing direction on the minimap (x right, y down): local forward is (-sin yaw, cos yaw).
-      const angle = Math.atan2(-Math.cos(yaw), -Math.sin(yaw));
       ctx.save();
-      ctx.translate(toX(pos[0]), toY(pos[1]));
-      ctx.rotate(angle);
-      ctx.fillStyle = "rgba(194, 65, 12, 0.2)";             // what you can see
+      ctx.beginPath();
+      ctx.arc(c, c, c, 0, Math.PI * 2);
+      ctx.clip();                                  // round window onto the map
+      ctx.fillStyle = "#e9e6df";                   // outside the area
+      ctx.fillRect(0, 0, size, size);
+
+      // Metres -> pixels, with the player at the centre.
+      ctx.setTransform(k, 0, 0, k, c - k * pos[0], c + k * pos[1]);
+      ctx.save();
+      ctx.clip(areaPath, "evenodd");
+      ctx.drawImage(mapImage, tx0, -ty1, tx1 - tx0, ty1 - ty0);
+      ctx.fillStyle = "#a99c88";
+      ctx.fill(bldPath);
+      ctx.restore();
+      ctx.strokeStyle = "#1f1d1a";
+      ctx.lineWidth = (2 * dpr) / k;
+      ctx.stroke(areaPath);
+      ctx.restore();
+
+      // The player: view cone and arrow. Local forward (-sin yaw, cos yaw) on the canvas is (-sin yaw, -cos yaw).
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.translate(c, c);
+      ctx.rotate(Math.atan2(-Math.cos(yaw), -Math.sin(yaw)));
+      ctx.fillStyle = "rgba(194, 65, 12, 0.2)";
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.arc(0, 0, 30 * dpr, -0.6, 0.6);
+      ctx.arc(0, 0, c * 0.55, -0.6, 0.6);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = "#c2410c";                            // you
+      ctx.fillStyle = "#c2410c";
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1.5 * dpr;
       ctx.beginPath();
-      ctx.moveTo(9 * dpr, 0);
-      ctx.lineTo(-6 * dpr, 6 * dpr);
+      ctx.moveTo(10 * dpr, 0);
+      ctx.lineTo(-7 * dpr, 7 * dpr);
       ctx.lineTo(-3 * dpr, 0);
-      ctx.lineTo(-6 * dpr, -6 * dpr);
+      ctx.lineTo(-7 * dpr, -7 * dpr);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.restore();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
     },
   };
 }

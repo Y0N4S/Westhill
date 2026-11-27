@@ -35,6 +35,34 @@
   #tip b { font-weight: 600; }
   #tip span { color: #d8d1c5; }
   #loading { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 5; background: #1f1d1a; color: #fff; padding: 5px 12px; font-size: 12.5px; display: none; }
+  #btn3d {
+    position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 5;
+    display: flex; align-items: center; gap: 8px; padding: 10px 18px; font: inherit; font-size: 14px; font-weight: 650;
+    color: #fff; background: #1f1d1a; border: 0; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  }
+  #btn3d:hover { background: var(--accent); }
+  #btn3d[hidden] { display: none; }
+  #btn3d svg { width: 18px; height: 18px; }
+  #view3d { position: fixed; inset: 0; z-index: 20; background: #dde7ef; }
+  #view3d[hidden] { display: none; }
+  #v3-canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+  #v3-bar {
+    position: absolute; top: 14px; left: 14px; display: flex; align-items: center; gap: 10px; padding: 9px 14px 9px 10px;
+    background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.08); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  }
+  #v3-close {
+    width: 30px; height: 30px; border: 1px solid #d6cfc4; background: #fff; color: var(--ink); font-size: 20px;
+    line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0 0 2px;
+  }
+  #v3-close:hover { border-color: var(--accent); color: var(--accent); }
+  #v3-title { margin: 0; font-size: 19px; font-weight: 650; }
+  #v3-status, #v3-hint {
+    position: absolute; left: 50%; transform: translateX(-50%); background: #1f1d1a; color: #fff;
+    padding: 7px 14px; font-size: 13px; white-space: nowrap;
+  }
+  #v3-status { top: 50%; }
+  #v3-hint { bottom: 24px; }
+  #v3-status[hidden], #v3-hint[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -46,7 +74,20 @@
 <button id="account" type="button" hidden>Log out</button>
 <div id="tip"></div>
 <div id="loading">Loading…</div>
-<script src="lib/pmtiles.js"></script>
+<button id="btn3d" type="button" hidden>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
+  View in 3D
+</button>
+<div id="view3d" hidden>
+  <canvas id="v3-canvas"></canvas>
+  <div id="v3-bar">
+    <button id="v3-close" type="button" aria-label="Back to the map" title="Back to the map">‹</button>
+    <h2 id="v3-title"></h2>
+  </div>
+  <div id="v3-status" role="status"></div>
+  <div id="v3-hint">Drag to move · two fingers or right-drag to turn · pinch or scroll to zoom</div>
+</div>
+<script type="importmap">{ "imports": { "three": "./lib/three/three.module.js" } }</script><script src="lib/pmtiles.js"></script>
 <script src="lib/supabase.js"></script>
 <script type="module" src="app.js"></script>
 </body>

@@ -6,6 +6,10 @@ Only the selected area and the parts it is made of are shown; everything else is
 Province, city and neighbourhood choices are drawn purely from the extracted shapes. Once you pick a neighbourhood
 (or a town without neighbourhoods), its street map appears, cut to that area, with its postal codes on top.
 
+At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
+(cut to the area's shape) and its buildings stand at their mapped heights, with address pins at postal-code level.
+Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
+
 All shapes are extracted from OpenStreetMap and stored as plain GeoJSON in [`viewer/shapes/`](viewer/shapes).
 
 ## Run it
@@ -64,5 +68,6 @@ java -Xmx3g -jar planetiler.jar --osm_path=canada-latest.osm.pbf --download --ou
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the
 [Open Database License](https://opendatacommons.org/licenses/odbl/). The shapes in `viewer/shapes/` and
 `viewer/data/` are derived from it and fall under the same license.
-Libraries: [MapLibre GL JS](https://maplibre.org/) (BSD-3), [PMTiles](https://github.com/protomaps/PMTiles) (BSD-3).
+Libraries: [MapLibre GL JS](https://maplibre.org/) (BSD-3), [PMTiles](https://github.com/protomaps/PMTiles) (BSD-3),
+[Three.js](https://threejs.org/) (MIT), [Supabase JS](https://github.com/supabase/supabase-js) (MIT).
 Fonts: Noto Sans glyphs from [OpenMapTiles fonts](https://github.com/openmaptiles/fonts) (OFL).

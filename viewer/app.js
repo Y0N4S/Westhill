@@ -273,9 +273,23 @@ function wireEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") go(...parentPath());
+    if (e.key !== "Escape") return;
+    if (!$("view3d").hidden) close3DView(); else go(...parentPath());
   });
   $("back").addEventListener("click", () => go(...parentPath()));
+
+  $("btn3d").addEventListener("click", async () => {
+    if (!current3D) return;
+    const { open3D } = await import("./view3d.js");   // loaded only when first used
+    open3D({ ...current3D, style });
+  });
+  $("v3-close").addEventListener("click", close3DView);
+}
+
+let current3D = null;   // { area, title, addresses } for the place on screen, when it has a 3D view
+async function close3DView() {
+  if ($("view3d").hidden) return;
+  (await import("./view3d.js")).close3D();
 }
 
 // One level up, skipping the invisible "whole city" step.
@@ -295,6 +309,7 @@ function go(...parts) {
 let routeToken = 0;
 async function route() {
   const token = ++routeToken;
+  close3DView();   // moving to another place (e.g. the phone's back button) leaves the 3D view
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   const [prov, city, hood, pc] = [0, 1, 2, 3].map((i) => parts[i] || null);
   $("loading").style.display = "block";
@@ -368,7 +383,8 @@ async function route() {
       type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] },
       properties: { no, full: `${[no, street].filter(Boolean).join(" ") || "Address"}, ${cityName} ${pc}` } }))));
     setBasemap(onMap);
-    setMask(onMap ? (pc ? find("pc", pc) : hood !== WHOLE ? find("hood", hood) : cityF) : null);
+    const area = onMap ? (pc ? find("pc", pc) : hood !== WHOLE ? find("hood", hood) : cityF) : null;
+    setMask(area);
     map.setLayoutProperty("addr-dot", "visibility", pc ? "visible" : "none");
     map.setLayoutProperty("addr-label", "visibility", pc ? "visible" : "none");
 
@@ -376,6 +392,9 @@ async function route() {
     const name = pc || hoodF?.properties.name || cityF?.properties.name || provF?.properties.name || "Canada";
     hud(name);
     saveActivity(user, location.hash || "#/", name);
+    // 3D view: offered for a neighbourhood (or a town without neighbourhoods) and a postal code.
+    current3D = area ? { area, title: name, addresses: pts } : null;
+    $("btn3d").hidden = !current3D;
     const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF;
     if (target) map.fitBounds(bboxOf(target, !city), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
     else map.fitBounds(CANADA, { padding: padding(), duration: 900 });

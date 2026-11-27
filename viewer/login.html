@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in · Canada Map Explorer</title>
+<link rel="stylesheet" href="auth.css">
+</head>
+<body>
+<main class="card">
+  <div class="mark"><i style="background:#e8a87c"></i><i style="background:#9cc5a1"></i><i style="background:#a9b8e0"></i><i style="background:#e6c36a"></i></div>
+  <h1>Log in</h1>
+  <p class="lede">Pick up the map where you left off.</p>
+  <form id="form" novalidate>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button id="submit" type="submit">Log in</button>
+    <p id="msg" class="msg" role="status"></p>
+  </form>
+  <p class="alt">New here? <a id="to-register" href="register.html">Create an account</a></p>
+</main>
+<script src="lib/supabase.js"></script>
+<script type="module">
+  import { sb, authEnabled, currentUser, nextUrl } from "./auth.js";
+  const $ = (id) => document.getElementById(id);
+  const say = (text, kind = "error") => { $("msg").textContent = text; $("msg").className = `msg ${kind}`; };
+  $("to-register").href = "register.html" + location.search;
+
+  if (!authEnabled) {
+    say("Accounts aren't switched on for this site yet.", "error");
+    $("submit").disabled = true;
+  } else if (await currentUser()) {
+    location.replace(nextUrl());
+  }
+  if (new URLSearchParams(location.hash.slice(1)).get("error_description")) {
+    say(new URLSearchParams(location.hash.slice(1)).get("error_description"));
+  }
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("email").value.trim(), password = $("password").value;
+    if (!email || !password) return say("Enter your email and password.");
+    $("submit").disabled = true;
+    say("Logging in…", "ok");
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) {
+      $("submit").disabled = false;
+      return say(/confirm/i.test(error.message) ? "Confirm your email first: open the link we sent you, then log in."
+        : /invalid/i.test(error.message) ? "That email and password don't match an account." : error.message);
+    }
+    location.replace(nextUrl());
+  });
+</script>
+</body>
+</html>

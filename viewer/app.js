@@ -1,5 +1,17 @@
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 import { buildStyle } from "./style.js";
+import { requireUser, logOut, saveActivity } from "./auth.js";
+
+// Accounts: signed-out visitors go to the login page; a returning user with no place in the
+// address continues where they left off.
+const user = await requireUser();
+if (user) {
+  const last = user.user_metadata?.last_path;
+  if (!location.hash && last && last.startsWith("#/")) history.replaceState(null, "", last);
+  document.getElementById("account").hidden = false;
+  document.getElementById("account").title = `Signed in as ${user.email}`;
+  document.getElementById("account").addEventListener("click", logOut);
+}
 
 const protocol = new pmtiles.Protocol();
 maplibregl.addProtocol("pmtiles", protocol.tile);
@@ -164,7 +176,7 @@ map.on("load", async () => {
       break;
     }
     catch {
-      hud([["Canada"]], "Preparing data…", "Province shapes are still being extracted. This updates by itself.");
+      hud("Preparing data…");
       await new Promise((r) => setTimeout(r, 15000));
     }
   }
@@ -263,6 +275,7 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") go(...parentPath());
   });
+  $("back").addEventListener("click", () => go(...parentPath()));
 }
 
 // One level up, skipping the invisible "whole city" step.
@@ -359,15 +372,18 @@ async function route() {
     map.setLayoutProperty("addr-dot", "visibility", pc ? "visible" : "none");
     map.setLayoutProperty("addr-label", "visibility", pc ? "visible" : "none");
 
-    updateHud({ provF, cityF, cityData, hood, pc, pts });
-    if (citiesPending) $("sub").textContent = "City shapes are still being prepared — they'll appear here by themselves. " +
-      "Meanwhile zoom in to explore, or click another province.";
+    const hoodF = hood && hood !== WHOLE ? find("hood", hood) : null;
+    const name = pc || hoodF?.properties.name || cityF?.properties.name || provF?.properties.name || "Canada";
+    hud(name);
+    saveActivity(user, location.hash || "#/", name);
     const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF;
     if (target) map.fitBounds(bboxOf(target, !city), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
     else map.fitBounds(CANADA, { padding: padding(), duration: 900 });
   } catch (err) {
     console.error(err);
-    hud([["Canada", () => go()]], "Not found", "That place isn't in the extracted data.");
+    path = [null, null, null, null];
+    hud("Not found");
+    $("back").hidden = false;   // goes back to Canada
   } finally {
     if (token === routeToken) $("loading").style.display = "none";
   }
@@ -382,51 +398,8 @@ function bboxOf(f, clampToCanada) {
 }
 
 // ---------- HUD ----------
-function hud(crumbs, title, sub) {
-  const nav = $("crumbs");
-  nav.replaceChildren();
-  crumbs.forEach(([label, action], i) => {
-    if (i) nav.append(Object.assign(document.createElement("span"), { className: "sep", textContent: "›" }));
-    const el = document.createElement(action ? "a" : "span");
-    el.textContent = label;
-    if (action) el.onclick = action;
-    nav.append(el);
-  });
+// The top box shows only the current area's name, with a back button below Canada level.
+function hud(title) {
   $("here").textContent = title;
-  $("sub").textContent = sub;
-}
-
-function updateHud({ provF, cityF, cityData, hood, pc, pts }) {
-  const [prov, city] = path;
-  const crumbs = [["Canada", () => go()]];
-  if (provF) crumbs.push([provF.properties.name, () => go(prov)]);
-  if (cityF) crumbs.push([cityF.properties.name, () => go(prov, city, cityF.properties.hoods ? null : WHOLE)]);
-  const hoodF = hood && hood !== WHOLE ? find("hood", hood) : null;
-  if (hoodF) crumbs.push([hoodF.properties.name, () => go(prov, city, hood)]);
-  if (pc) crumbs.push([pc]);
-  crumbs.at(-1)[1] = null;  // current place isn't a link
-
-  if (pc) {
-    const streets = [...new Set(pts.map((a) => a[3]).filter(Boolean))];
-    return hud(crumbs, pc, `${plural(pts.length, "mapped address", "mapped addresses")}` +
-      (streets.length ? ` on ${streets.slice(0, 3).join(", ")}${streets.length > 3 ? ` +${streets.length - 3} more` : ""}` : "") +
-      ". Hover a dot for its address.");
-  }
-  if (hoodF) {
-    const n = cityData.postcodes.features.filter((f) => f.properties.hood === hood).length;
-    return hud(crumbs, hoodF.properties.name, n ? `${plural(n, "postal code")}. Click one to see its addresses.` :
-      "No postal codes are mapped in this neighbourhood yet.");
-  }
-  if (cityF) {
-    const p = cityF.properties;
-    if (!p.hoods) return hud(crumbs, p.name, p.postcodes ? `${plural(p.postcodes, "postal code")}. Click one to see its addresses.` :
-      "No postal codes are mapped here in OpenStreetMap yet.");
-    return hud(crumbs, p.name, `${plural(p.hoods, "neighbourhood")} · ${plural(p.postcodes, "postal code")}. Click a neighbourhood.`);
-  }
-  if (provF) {
-    const p = provF.properties;
-    return hud(crumbs, p.name, `${plural(p.cities || data.city.features.length, "city", "cities")} and municipalities. Click one.`);
-  }
-  const total = data.prov.features.reduce((s, f) => s + (f.properties.postcodes || 0), 0);
-  hud([["Canada"]], "Canada", `Click a province or territory.${total ? ` ${fmt.format(total)} postal codes mapped.` : ""}`);
+  $("back").hidden = !path.some(Boolean);
 }

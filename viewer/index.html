@@ -14,12 +14,20 @@
     background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.08);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); padding: 12px 14px; color: var(--ink);
   }
-  #crumbs { display: flex; flex-wrap: wrap; gap: 4px; font-size: 12.5px; line-height: 1.5; }
-  #crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
-  #crumbs a:hover { text-decoration: underline; }
-  #crumbs .sep { color: #b5ab9e; }
-  #here { margin: 4px 0 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
-  #sub { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  #hud { display: flex; align-items: center; gap: 10px; padding: 9px 14px 9px 10px; }
+  #back {
+    width: 30px; height: 30px; flex: none; border: 1px solid #d6cfc4; background: #fff; color: var(--ink);
+    font-size: 20px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0 0 2px;
+  }
+  #back:hover { border-color: var(--accent); color: var(--accent); }
+  #back[hidden] { display: none; }
+  #here { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
+  #account {
+    position: absolute; top: 14px; right: 54px; z-index: 5; padding: 6px 11px; font: inherit; font-size: 12.5px;
+    background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
+  }
+  #account:hover { color: var(--accent); }
+  #account[hidden] { display: none; }
   #tip {
     position: absolute; z-index: 6; pointer-events: none; display: none; background: #1f1d1a; color: #fff;
     font-size: 12.5px; padding: 5px 9px; white-space: nowrap; transform: translate(12px, 12px);
@@ -32,13 +40,14 @@
 <body>
 <div id="map"></div>
 <div id="hud">
-  <nav id="crumbs"></nav>
+  <button id="back" type="button" aria-label="Back up one level" title="Back" hidden>‹</button>
   <h2 id="here">Canada</h2>
-  <p id="sub"></p>
 </div>
+<button id="account" type="button" hidden>Log out</button>
 <div id="tip"></div>
 <div id="loading">Loading…</div>
 <script src="lib/pmtiles.js"></script>
+<script src="lib/supabase.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

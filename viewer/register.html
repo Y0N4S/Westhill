@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create account · Canada Map Explorer</title>
+<link rel="stylesheet" href="auth.css">
+</head>
+<body>
+<main class="card">
+  <div class="mark"><i style="background:#d79fc2"></i><i style="background:#8fc9c9"></i><i style="background:#c9b38f"></i><i style="background:#b7a6db"></i></div>
+  <h1>Create an account</h1>
+  <p class="lede">Your place on the map is saved, so you can continue on any device.</p>
+  <form id="form" novalidate>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="new-password" minlength="8" required>
+    <div class="hint">At least 8 characters.</div>
+    <label for="confirm">Confirm password</label>
+    <input id="confirm" type="password" autocomplete="new-password" required>
+    <button id="submit" type="submit">Create account</button>
+    <p id="msg" class="msg" role="status"></p>
+  </form>
+  <p class="alt">Already have an account? <a id="to-login" href="login.html">Log in</a></p>
+</main>
+<script src="lib/supabase.js"></script>
+<script type="module">
+  import { sb, authEnabled, currentUser, nextUrl } from "./auth.js";
+  const $ = (id) => document.getElementById(id);
+  const say = (text, kind = "error") => { $("msg").textContent = text; $("msg").className = `msg ${kind}`; };
+  $("to-login").href = "login.html" + location.search;
+
+  if (!authEnabled) {
+    say("Accounts aren't switched on for this site yet.", "error");
+    $("submit").disabled = true;
+  } else if (await currentUser()) {
+    location.replace(nextUrl());
+  }
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("email").value.trim(), password = $("password").value;
+    if (!/^\S+@\S+\.\S+$/.test(email)) return say("Enter a valid email address.");
+    if (password.length < 8) return say("Use a password of at least 8 characters.");
+    if (password !== $("confirm").value) return say("The two passwords don't match.");
+    $("submit").disabled = true;
+    say("Creating your account…", "ok");
+    const { data, error } = await sb.auth.signUp({ email, password,
+      options: { emailRedirectTo: new URL("login.html", location.href).href } });
+    if (error) {
+      $("submit").disabled = false;
+      return say(error.message);
+    }
+    if (data.session) return location.replace(nextUrl());  // email confirmation is switched off
+    $("form").reset();
+    say("Almost done: we've emailed you a link. Open it to confirm your account, then log in.", "ok");
+  });
+</script>
+</body>
+</html>

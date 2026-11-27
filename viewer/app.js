@@ -310,8 +310,9 @@ async function close3DView() {
 // One level up, skipping the invisible "whole city" step.
 function parentPath() {
   const p = path.filter(Boolean);
-  p.pop();
-  if (p.at(-1) === WHOLE) p.pop();
+  // A town without neighbourhoods has no screen of its own between the province and its
+  // postal codes ("_"), so leaving that screen goes straight up to the province.
+  if (p.pop() === WHOLE) p.pop();
   return p;
 }
 
@@ -350,7 +351,11 @@ async function route() {
         getJSON(`${SHAPES}/postcodes/${prov}/${city}.geojson`)]);
       cityData = { hoods, postcodes };
     }
-    if (city && !hood && !cityF.properties.hoods) return go(prov, city, WHOLE);
+    if (city && !hood && !cityF.properties.hoods) {
+      // Replace (not add) the history entry, so the phone's back button doesn't land here again.
+      history.replaceState(null, "", "#/" + [prov, city, WHOLE].map(encodeURIComponent).join("/"));
+      return route();
+    }
     if (token !== routeToken) return;
 
     path = [prov, city, hood, pc];

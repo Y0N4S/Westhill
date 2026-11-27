@@ -9,6 +9,9 @@ Province, city and neighbourhood choices are drawn purely from the extracted sha
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
 (cut to the area's shape) and its buildings stand at their mapped heights, with address pins at postal-code level.
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
+**Walk** switches to first person at eye height (1.7 m), starting at the area's centre (on the nearest street if one
+is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
+to look on a phone. You stay inside the area and can't walk through buildings.
 
 All shapes are extracted from OpenStreetMap and stored as plain GeoJSON in [`viewer/shapes/`](viewer/shapes).
 

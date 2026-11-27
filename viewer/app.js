@@ -68,8 +68,17 @@ document.title += offline ? " (offline)" : " (online map)";
 
 const map = new maplibregl.Map({
   container: "map", style, bounds: CANADA, fitBoundsOptions: { padding: 30 },
-  maxBounds: [[-180, 30], [-20, 85]], attributionControl: { compact: true },
+  attributionControl: { compact: true },
 });
+
+// Keep zoomed shapes clear of the floating box at the top (it covers more of a phone screen).
+function padding(extra = 0) {
+  const hud = $("hud").getBoundingClientRect();
+  const narrow = innerWidth < 600;
+  const side = narrow ? 16 : 40;
+  return { top: (narrow ? hud.bottom + 16 : side) + extra, bottom: side + extra, left: side + extra,
+    right: side + (narrow ? 0 : 40) + extra };
+}
 window.map = map; // handy for poking at the map from the browser console
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
 map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
@@ -342,8 +351,8 @@ async function route() {
     if (citiesPending) $("sub").textContent = "City shapes are still being prepared — they'll appear here by themselves. " +
       "Meanwhile zoom in to explore, or click another province.";
     const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF;
-    if (target) map.fitBounds(bboxOf(target, !city), { padding: 70, maxZoom: 17.5, duration: 900 });
-    else map.fitBounds(CANADA, { padding: 30, duration: 900 });
+    if (target) map.fitBounds(bboxOf(target, !city), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
+    else map.fitBounds(CANADA, { padding: padding(), duration: 900 });
   } catch (err) {
     console.error(err);
     hud([["Canada", () => go()]], "Not found", "That place isn't in the extracted data.");

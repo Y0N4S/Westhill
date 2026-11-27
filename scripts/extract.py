@@ -424,9 +424,26 @@ def build_outputs(provinces, admins_towns, hoods, pcs, addrs, out):
     city_feats = collections.defaultdict(list)
     for n_done, c in enumerate(all_cities, 1):
         geom = c["geom"]
-        # Real district boundaries win (the finest level that splits the city at least in two);
-        # otherwise tile the city around its neighbourhood points.
+        # Real district boundaries win when they cover most of the city (60%+); among those, the
+        # level with the most districts. When they only cover a patch (Ottawa maps a handful of
+        # neighbourhoods), they would leave a huge "Rest of" region, so instead the whole city is
+        # tiled around its neighbourhood points, with those districts' names added as points.
         levels = [lv for lv, ds in c["districts"].items() if len(ds) >= 2]
+        def coverage(ds):
+            parts = [polygonal(shapely.intersection(d["geom"], geom)) for d in ds]
+            return shapely.union_all(parts).area / geom.area if geom.area else 0
+        full = [lv for lv in levels if coverage(c["districts"][lv]) >= 0.6]
+        if levels and not full:
+            names = {h["name"].lower() for h in c["hoods"]}
+            for lv in sorted(levels):
+                for d in c["districts"][lv]:
+                    if d["name"].lower() in names:
+                        continue
+                    names.add(d["name"].lower())
+                    rp = polygonal(shapely.intersection(d["geom"], geom)).representative_point()
+                    if not rp.is_empty:
+                        c["hoods"].append({"name": d["name"], "type": "district", "lon": rp.x, "lat": rp.y})
+        levels = full
         hood_list = c["hoods"] if len(c["hoods"]) >= 2 else []
         if levels:
             lv = max(levels, key=lambda lv: (len(c["districts"][lv]), lv))

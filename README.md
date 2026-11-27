@@ -16,6 +16,11 @@ node scripts/serve.js 8080
 
 Then open http://localhost:8080/. Opening `viewer/index.html` directly from disk won't work; the page needs to be served.
 
+### Online
+
+Every push to `main` publishes `viewer/` to GitHub Pages
+(see [`.github/workflows/pages.yml`](.github/workflows/pages.yml)): https://y0n4s.github.io/Westhill/
+
 The street map at the postal-code level comes from local tiles in `viewer/tiles/canada.pmtiles` if they exist. Otherwise it's loaded online from [OpenFreeMap](https://openfreemap.org).
 
 ## Shapes

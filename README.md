@@ -1,8 +1,10 @@
 # Canada Map Explorer
 
 A drill-down map of Canada: **Canada → province → city → neighbourhood → postal code**.
-Every level is a clickable shape. Hover to highlight, click to zoom in and center, Esc to go back up.
-A street map appears only at the postal-code level, where each mapped address is shown.
+Every level is a clickable shape. Hover to highlight, click to zoom in and center, Esc or the trail at the top to go back up.
+Only the selected area and the parts it is made of are shown; everything else is cleared.
+Province, city and neighbourhood choices are drawn purely from the extracted shapes. Once you pick a neighbourhood
+(or a town without neighbourhoods), its street map appears, cut to that area, with its postal codes on top.
 
 All shapes are extracted from OpenStreetMap and stored as plain GeoJSON in [`viewer/shapes/`](viewer/shapes).
 

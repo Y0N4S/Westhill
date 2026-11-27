@@ -7,7 +7,6 @@ maplibregl.addProtocol("pmtiles", protocol.tile);
 const $ = (id) => document.getElementById(id);
 const fmt = new Intl.NumberFormat("en-CA");
 const plural = (n, word, many = word + "s") => `${fmt.format(n)} ${n === 1 ? word : many}`;
-const PC_RE = /^([A-Za-z]\d[A-Za-z])\s*-?\s*(\d[A-Za-z]\d)$/;
 const WHOLE = "_";              // neighbourhood id for "the whole city" (no neighbourhoods mapped)
 const CANADA = [[-141, 41.6], [-52.6, 70]];
 const PALETTE = ["#e8a87c", "#9cc5a1", "#a9b8e0", "#e6c36a", "#d79fc2", "#8fc9c9", "#c9b38f",
@@ -15,14 +14,17 @@ const PALETTE = ["#e8a87c", "#9cc5a1", "#a9b8e0", "#e6c36a", "#d79fc2", "#8fc9c9
 
 // The four clickable levels, from coarsest to finest.
 const LEVELS = ["prov", "city", "hood", "pc"];
-const NOUN = { prov: ["province", "provinces"], city: ["city", "cities"], hood: ["neighbourhood", "neighbourhoods"], pc: ["postal code", "postal codes"] };
-// Look of each level depending on its role: the level you pick from, its siblings, and the backdrop.
-// Above the postal-code level there is no street map underneath, so the shapes are drawn solid.
+// Only two things are ever on screen: the selected area (drawn as an outline, the "frame") and
+// the parts it is made of (the buttons). Everything else is cleared.
+//   active  - parts drawn as solid shapes (Canada, province and city levels: no street map)
+//   overlay - parts drawn lightly over the street map (inside a neighbourhood)
+//   frame   - the selected area's outline
 const MODES = {
-  active:   { base: 0.8,  hover: 1,    line: "#ffffff", width: 1.4 },
-  context:  { base: 0.22, hover: 0.5,  line: "#ffffff", width: 0.8 },
-  backdrop: { base: 0.08, hover: 0.22, line: "rgba(255,255,255,0)", width: 0 },
+  active:  { base: 0.8,  hover: 1,    line: "#ffffff", width: 1.4 },
+  overlay: { base: 0.12, hover: 0.38, line: "rgba(31,29,26,0.55)", width: 1 },
+  frame:   { base: 0,    hover: 0,    line: "#1f1d1a", width: 2.4 },
 };
+const BG = "#f7f6f2";
 const SHAPES = "shapes";
 
 // ---------- data ----------
@@ -87,11 +89,27 @@ let path = [null, null, null, null];   // selected id per level
 let data = { prov: EMPTY };            // FeatureCollection currently shown per level
 let hovered = null;                    // { level, id }
 
-let baseLayers = [];   // the street map's layers; shown only at the postal-code level
+let baseLayers = [];   // the street map's layers; shown only inside a neighbourhood or postal code
 function setBasemap(on) {
   for (const id of baseLayers) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
-  map.setPaintProperty("background", "background-color", on ? "#f4f1ea" : "#f7f6f2");
-  for (const id of ["canada-fill", "canada-line"]) map.setLayoutProperty(id, "visibility", on ? "none" : "visible");
+  map.setPaintProperty("background", "background-color", BG);
+}
+
+// Cover everything outside `f` so only that area's street map shows (null = no mask).
+function setMask(f) {
+  const vis = f ? "visible" : "none";
+  map.setLayoutProperty("mask", "visibility", vis);
+  if (!f) return;
+  const signedArea = (ring) => ring.reduce((s, [x1, y1], i) => {
+    const [x2, y2] = ring[(i + 1) % ring.length];
+    return s + x1 * y2 - x2 * y1;
+  }, 0);
+  const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
+  // World (counter-clockwise) with the area's outer rings cut out as holes (clockwise).
+  const holes = polys.map((p) => (signedArea(p[0]) > 0 ? [...p[0]].reverse() : p[0]));
+  const world = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+  map.getSource("mask").setData({ type: "Feature", properties: {},
+    geometry: { type: "Polygon", coordinates: [world, ...holes] } });
 }
 
 map.on("load", async () => {
@@ -101,12 +119,16 @@ map.on("load", async () => {
     .filter((id) => !["background", "place-major", "place-minor"].includes(id));
   for (const id of ["place-major", "place-minor"]) map.setLayoutProperty(id, "visibility", "none");
 
+  // Everything below is added on top of the street map; the mask sits between the two.
+  map.addSource("mask", { type: "geojson", data: EMPTY });
+  map.addLayer({ id: "mask", type: "fill", source: "mask", paint: { "fill-color": BG } });
   map.addSource("canada", { type: "geojson", data: EMPTY,
     attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors</a>' });
-  map.addLayer({ id: "canada-fill", type: "fill", source: "canada", paint: { "fill-color": "#e7e2d8" } }, "water-name");
+  map.addLayer({ id: "canada-fill", type: "fill", source: "canada", paint: { "fill-color": "#e7e2d8" } });
   map.addLayer({ id: "canada-line", type: "line", source: "canada",
-    paint: { "line-color": "#9b9184", "line-width": 1.2 } }, "water-name");
+    paint: { "line-color": "#9b9184", "line-width": 1.2 } });
   setBasemap(false);
+  setMask(null);
   getJSON(`${SHAPES}/canada.geojson`).then((d) => map.getSource("canada").setData(d)).catch(() => {});
 
   for (const L of LEVELS) {
@@ -116,8 +138,8 @@ map.on("load", async () => {
   map.addSource("addr", { type: "geojson", data: EMPTY });
 
   for (const L of LEVELS) {
-    map.addLayer({ id: `${L}-fill`, type: "fill", source: L, paint: { "fill-color": ["get", "color"] } }, "water-name");
-    map.addLayer({ id: `${L}-line`, type: "line", source: L, layout: { "line-join": "miter" } }, "water-name");
+    map.addLayer({ id: `${L}-fill`, type: "fill", source: L, paint: { "fill-color": ["get", "color"] } });
+    map.addLayer({ id: `${L}-line`, type: "line", source: L, layout: { "line-join": "miter" } });
   }
   for (const L of LEVELS) {
     map.addLayer({ id: `${L}-label`, type: "symbol", source: `${L}-labels`,
@@ -166,7 +188,7 @@ function setMode(L, mode, filter = null) {
   map.setPaintProperty(`${L}-fill`, "fill-opacity", ["case", sel, 0, hov, m.hover, m.base]);
   map.setPaintProperty(`${L}-line`, "line-color", ["case", sel, "#1f1d1a", m.line]);
   map.setPaintProperty(`${L}-line`, "line-width", ["case", sel, 2.2, hov, Math.max(m.width, 1) + 1, m.width]);
-  map.setLayoutProperty(`${L}-label`, "visibility", mode === "active" ? "visible" : "none");
+  map.setLayoutProperty(`${L}-label`, "visibility", mode === "frame" ? "none" : "visible");
   for (const kind of ["fill", "line", "label"]) map.setFilter(`${L}-${kind}`, filter);
 }
 
@@ -239,26 +261,9 @@ function wireEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.target.tagName === "INPUT") return;
-    go(...parentPath());
+    if (e.key === "Escape") go(...parentPath());
   });
-
-  $("pcsearch").addEventListener("keydown", async (e) => {
-    if (e.key !== "Enter") return;
-    const m = PC_RE.exec(e.target.value.trim());
-    if (!m) return invalid(e.target, "Enter a full postal code like K1A 0A6");
-    const pc = `${m[1]} ${m[2]}`.toUpperCase();
-    try {
-      const hit = (await getJSON(`data/addr/${pc.slice(0, 3)}.json`))[pc];
-      if (!hit) throw new Error("missing");
-      e.target.value = "";
-      go(hit.prov, hit.city, hit.hood, pc);
-    } catch { invalid(e.target, `${pc} isn't mapped in OpenStreetMap`); }
-  });
-  $("pcsearch").addEventListener("input", (e) => e.target.setCustomValidity(""));
 }
-
-function invalid(input, msg) { input.setCustomValidity(msg); input.reportValidity(); }
 
 // One level up, skipping the invisible "whole city" step.
 function parentPath() {
@@ -314,19 +319,25 @@ async function route() {
     setLevelData("hood", cityData && hood !== WHOLE ? colorize(cityData.hoods) : EMPTY);
     setLevelData("pc", cityData ? colorize(cityData.postcodes) : EMPTY);
 
-    // Which levels are visible, and in which role.
+    // Show only the selected area (outline) and the parts it is made of; clear everything else.
+    // Inside a neighbourhood (or a town without neighbourhoods) the street map appears, masked to it.
     const visible = LEVELS.filter((L) => L !== "hood" || (city && hood !== WHOLE));
     const sel = visible.map((L) => path[LEVELS.indexOf(L)]);
     const depth = sel.filter(Boolean).length;
+    const onMap = !!hood;
     for (const L of LEVELS) {
       const i = visible.indexOf(L);
-      let mode = null;
-      if (i >= 0 && i <= depth) mode = i === depth ? "active" : i === depth - 1 ? "context" : "backdrop";
-      if (L === "city" && !prov) mode = null;
-      if (L === "hood" && !city) mode = null;
-      if (L === "pc" && !hood) mode = null;
-      setMode(L, mode, L === "pc" && hood ? ["==", ["get", "hood"], hood] : null);
+      let mode = null, filter = null;
+      if (i === depth) {
+        mode = onMap ? "overlay" : "active";
+        if (L === "pc") filter = ["==", ["get", "hood"], hood];
+      } else if (i === depth - 1 && sel[i] !== WHOLE) {
+        mode = "frame";
+        filter = ["==", ["get", "id"], sel[i]];
+      }
+      setMode(L, mode, filter);
     }
+    for (const id of ["canada-fill", "canada-line"]) map.setLayoutProperty(id, "visibility", depth === 0 ? "visible" : "none");
     for (const L of LEVELS) {
       map.removeFeatureState({ source: L });
       const id = path[LEVELS.indexOf(L)];
@@ -343,7 +354,8 @@ async function route() {
     map.getSource("addr").setData(fc(pts.map(([lon, lat, no, street]) => ({
       type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] },
       properties: { no, full: `${[no, street].filter(Boolean).join(" ") || "Address"}, ${cityName} ${pc}` } }))));
-    setBasemap(!!pc);
+    setBasemap(onMap);
+    setMask(onMap ? (pc ? find("pc", pc) : hood !== WHOLE ? find("hood", hood) : cityF) : null);
     map.setLayoutProperty("addr-dot", "visibility", pc ? "visible" : "none");
     map.setLayoutProperty("addr-label", "visibility", pc ? "visible" : "none");
 
@@ -398,7 +410,7 @@ function updateHud({ provF, cityF, cityData, hood, pc, pts }) {
     const streets = [...new Set(pts.map((a) => a[3]).filter(Boolean))];
     return hud(crumbs, pc, `${plural(pts.length, "mapped address", "mapped addresses")}` +
       (streets.length ? ` on ${streets.slice(0, 3).join(", ")}${streets.length > 3 ? ` +${streets.length - 3} more` : ""}` : "") +
-      ". Hover a dot for its address; click a neighbouring shape to move.");
+      ". Hover a dot for its address.");
   }
   if (hoodF) {
     const n = cityData.postcodes.features.filter((f) => f.properties.hood === hood).length;

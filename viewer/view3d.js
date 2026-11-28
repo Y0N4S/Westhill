@@ -8,6 +8,7 @@ import { MapControls } from "./lib/three/MapControls.js";
 import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
+import { buildNature, greenKind } from "./nature3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -66,13 +67,13 @@ export async function open3D({ area, title, style, addresses = [], neighbours = 
     // The area's map and the real ground elevation around it (half the area's size beyond each side,
     // for the neighbouring ground), loaded together.
     const [w, s, e, n] = area.properties.bbox, mx = (e - w) / 2, my = (n - s) / 2;
-    const [{ canvas: mapImage, bounds, buildings, roads, water }, terrain] = await Promise.all([
+    const [{ canvas: mapImage, bounds, buildings, roads, water, green }, terrain] = await Promise.all([
       renderArea(area, style), loadTerrain([w - mx, s - my, e + mx, n + my])]);
     if (loadToken !== token || !active) return;               // closed or replaced while loading
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, addresses, neighbours, onChange, onCross });
+    buildScene({ area, mapImage, bounds, buildings, roads, water, green, terrain, addresses, neighbours, onChange, onCross });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
     if (resume?.mode === "walk") {
@@ -210,7 +211,10 @@ async function renderArea(area, style) {
     const roads = m.querySourceFeatures("osm", { sourceLayer: "transportation" })
       .filter((f) => ROAD_CLASSES.includes(f.properties.class) && f.properties.brunnel !== "tunnel");
     const water = m.querySourceFeatures("osm", { sourceLayer: "water" });
-    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water };
+    // Green areas (woods, parks, grass, ...) for trees and grass.
+    const green = ["landcover", "landuse", "park"].flatMap((layer) => m.querySourceFeatures("osm", { sourceLayer: layer }))
+      .filter((f) => greenKind(f.properties));
+    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water, green };
   } finally {
     m.remove();
     box.remove();
@@ -335,7 +339,7 @@ function shapeFrom(localPolygon) {
   return shape;
 }
 
-function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, addresses, neighbours, onChange, onCross }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, water, green, terrain, addresses, neighbours, onChange, onCross }) {
   const project = makeProjection(area);
   // Ground height (m) at a local point, relative to the ground at the middle of the area.
   const [cw, cs, ce, cn] = area.properties.bbox;
@@ -492,6 +496,18 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
   disposables.push(infra);
   // Bridge pillars are obstacles when walking underneath.
   for (const [x, y] of infra.pillars) footprints.push([[x - 0.7, y - 0.7], [x + 0.7, y - 0.7], [x + 0.7, y + 0.7], [x - 0.7, y + 0.7], [x - 0.7, y - 0.7]]);
+  // Trees and grass in the green areas; tree trunks are obstacles when walking.
+  const HALF = { motorway: 7, trunk: 6, primary: 5, secondary: 4.5, tertiary: 4, minor: 3, service: 2, track: 1.5, path: 0.9, rail: 1.6, transit: 1.6 };
+  const [aw, as, ae, an] = area.properties.bbox;
+  const nature = buildNature({
+    areas: green.map((f) => ({ kind: greenKind(f.properties),
+      polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
+    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: HALF[l.cls] || 3 })),
+    water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground,
+    seed: Math.floor(Math.abs(aw * 1e5 + as * 3e5 + ae * 7e5 + an * 11e5)) });
+  scene.add(nature.group);
+  disposables.push(nature);
+  for (const [x, y] of nature.trunks) footprints.push([[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3], [x - 0.3, y + 0.3], [x - 0.3, y - 0.3]]);
   // Streets at ground level (not railways or footpaths), so walking can start on one.
   const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
   const decks = infra.decks;

@@ -33,14 +33,14 @@ export async function searchPlaces(query, limit = 8) {
   const data = await shard(split.has(k2) && Array.from(w).length >= 3 ? keyOf(w, 3) : k2);
   const full = norm(query).trim();
   const out = [];
-  for (const [name, path, score, ctx, kind, en] of data.e) {
+  for (const [name, path, score, ctx, kind, lon, lat, en] of data.e) {
     // Match the name, or its English name (München: Munich).
     const ok = (s) => { const nw = words(s); return q.every((x) => nw.some((y) => y.startsWith(x))); };
     const byName = ok(name);
     if (!byName && !(en && ok(en))) continue;
     const n = norm(byName ? name : en);
     const rank = score + (n === full ? 1.2 : n.startsWith(full) ? 0.8 : 0);   // a little extra for the whole name
-    out.push({ name: en && !byName ? `${name} (${en})` : name, path, context: data.c[ctx], kind: KINDS[kind] || "", rank });
+    out.push({ name: en && !byName ? `${name} (${en})` : name, path, context: data.c[ctx], kind: KINDS[kind] || "", rank, lon, lat });
   }
   out.sort((a, b) => b.rank - a.rank);
   // The same place can be listed twice (a city that is also its own region): keep the first.
@@ -48,16 +48,31 @@ export async function searchPlaces(query, limit = 8) {
   return out.filter((r) => !seen.has(r.path) && seen.add(r.path)).slice(0, limit);
 }
 
+// Streets, addresses and other places anywhere, from OpenStreetMap's Nominatim (favouring those
+// near `near` [lon, lat]): [{ name, context, kind, lon, lat }]. Only on Enter, as Nominatim asks.
+export async function searchAddresses(query, near = null, limit = 6) {
+  let url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&q=${encodeURIComponent(query)}`;
+  if (near) url += `&viewbox=${near[0] - 1},${near[1] + 1},${near[0] + 1},${near[1] - 1}`;
+  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!res.ok) return [];
+  return (await res.json()).map((r) => {
+    const [name, ...rest] = r.display_name.split(", ");
+    return { name, context: rest.slice(0, 4).join(", "), kind: (r.type || r.category || "place").replace(/_/g, " "), lon: +r.lon, lat: +r.lat };
+  });
+}
+
 // The search box: opens from the Search button (or "/"), shows matches as you type, arrows and
-// Enter to pick, Esc to close. go(hash): open a place.
-export function initSearch(go) {
+// Enter to pick, Esc to close; Enter also looks for streets and addresses anywhere (Enter again on
+// the same words picks the first). go(hash): open a place. goPoint(lon, lat, name): go to a
+// street or address. near(): where the map is, to favour results near it.
+export function initSearch(go, goPoint = null, near = () => null) {
   const $ = (id) => document.getElementById(id);
   const box = $("search"), input = $("search-input"), list = $("search-results");
-  let results = [], active = -1, token = 0, timer = null;
+  let results = [], active = -1, token = 0, timer = null, lastOnline = null;
 
   const open = () => { box.hidden = false; input.value = ""; render([]); input.focus(); };
   const close = () => { box.hidden = true; input.blur(); };
-  const pick = (r) => { if (!r) return; close(); go(r.path); };
+  const pick = (r) => { if (!r) return; close(); if (r.path) go(r.path); else goPoint?.(r.lon, r.lat, r.name); };
   function render(list_, note = "") {
     results = list_;
     active = list_.length ? 0 : -1;
@@ -95,7 +110,22 @@ export function initSearch(go) {
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" && results.length) { active = (active + 1) % results.length; highlight(); e.preventDefault(); }
     else if (e.key === "ArrowUp" && results.length) { active = (active - 1 + results.length) % results.length; highlight(); e.preventDefault(); }
-    else if (e.key === "Enter") pick(results[active]);
+    else if (e.key === "Enter") {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (!goPoint || (lastOnline === q && results.length)) pick(results[active]);
+      else {
+        lastOnline = q;
+        const t = ++token;
+        render(results, "Searching streets and addresses…");
+        Promise.all([searchPlaces(q, 5).catch(() => []), searchAddresses(q, near()).catch(() => [])]).then(([places, addrs]) => {
+          if (t !== token) return;
+          const seen = places.filter((p) => p.lon != null);
+          const extra = addrs.filter((a) => !seen.some((p) => p.name === a.name && Math.abs(p.lon - a.lon) < 0.05 && Math.abs(p.lat - a.lat) < 0.05));
+          render([...places, ...extra], "Nothing found.");
+        });
+      }
+    }
     else if (e.key === "Escape") close();
     e.stopPropagation();   // typing here never moves the map or the walker
   });

@@ -125,7 +125,24 @@ function padding(extra = 0) {
     right: side + (narrow ? 0 : 40) + extra };
 }
 window.map = map; // handy for poking at the map from the browser console
-import("./search.js").then((m) => m.initSearch((hash) => { location.hash = hash; }));
+import("./search.js").then((m) => m.initSearch((hash) => { location.hash = hash; }, goToPoint,
+  () => { const c = map.getCenter(); return [c.lng, c.lat]; }));
+
+// A street or address picked in the search: a pin there, and the neighbourhood (or town) it's in.
+let searchPin = null;
+async function goToPoint(lon, lat, name) {
+  searchPin?.remove();
+  searchPin = new maplibregl.Marker({ color: "#2f7de1" }).setLngLat([lon, lat])
+    .setPopup(new maplibregl.Popup({ offset: 28, closeButton: false }).setText(name)).addTo(map);
+  $("loading").textContent = "Finding the place…";
+  $("loading").style.display = "block";
+  const where = await locate(lon, lat).catch(() => null);
+  $("loading").style.display = "none";
+  $("loading").textContent = "Loading…";
+  if (where) go(...where);
+  else map.flyTo({ center: [lon, lat], zoom: 15 });
+  searchPin.togglePopup();
+}
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
 map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
 

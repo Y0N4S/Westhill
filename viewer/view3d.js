@@ -813,16 +813,24 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
       const local = route.coords.map((c) => project(c));
       const destLocal = project([dest.lon, dest.lat]);
       minimap.setRoute(local, destLocal);
+      // Only the stretch near you is drawn (a long route has thousands of points): resample just
+      // the segments that come near, every 3 m. Runs broken by far segments stay separate.
       const pts = [];
       for (let i = 1; i < local.length; i++) {
-        const [x0, y0] = local[i - 1], [x1, y1] = local[i], n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 3));
-        for (let k = i === 1 ? 0 : 1; k <= n; k++) pts.push([x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n]);
+        const [x0, y0] = local[i - 1], [x1, y1] = local[i];
+        if (!nearArea([x0, y0]) && !nearArea([x1, y1])) continue;
+        const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 3));
+        for (let k = 0; k <= n; k++) pts.push([x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n]);
       }
       const near = pts.filter(nearArea);
-      if (near.length > 1) {
-        const geo = routeBand(near, walk.travel() === "drive" ? 1.6 : 1.1, (p) => world.ground(p) + 0.3);
-        const mat = overGround(new THREE.MeshBasicMaterial({ color: "#2f7de1", transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
-        const band = new THREE.Mesh(geo, mat);
+      const runs = [];
+      for (const p of near) {
+        const run = runs[runs.length - 1], prev = run?.[run.length - 1];
+        if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 5) runs.push([p]); else if (p[0] !== prev[0] || p[1] !== prev[1]) run.push(p);
+      }
+      const mat = overGround(new THREE.MeshBasicMaterial({ color: "#2f7de1", transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
+      for (const run of runs.filter((r) => r.length > 1)) {
+        const band = new THREE.Mesh(routeBand(run, walk.travel() === "drive" ? 1.6 : 1.1, (p) => world.ground(p) + 0.3), mat);
         band.renderOrder = 3;
         routeGroup.add(band);
       }
@@ -836,8 +844,10 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     skip(dest) {
       const p = project([dest.lon, dest.lat]);
       const state = { ...walk.state(), seamless: true };
-      // Travelling, the map loads round wherever you are: just go there (it settles once loaded).
-      if (insideArea(p, areaLocal) || walk.on) {
+      // Travelling, the map loads round wherever you are: just go there (it settles once loaded),
+      // unless it's far (beyond ~40 km the area's local map distorts): then open the area there.
+      const far = Math.hypot(p[0], p[1]) > 40000;
+      if (insideArea(p, areaLocal) || (walk.on && !far)) {
         walk.enter({ ...state, x: p[0], y: p[1] }, walk.travel());
         return true;
       }
@@ -851,6 +861,9 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     },
   };
   if (nav?.route) active.nav.show(nav.route, nav.dest);
+  // Navigating into a newly opened area (after a skip, or a route that couldn't be planned from
+  // where you were): plan again from here once you're placed.
+  if (nav && !nav.arrived) setTimeout(() => { if (nav && !nav.planning) { nav.along = 0; replan(); } }, 1500);
   const r1 = (v) => Math.round(v * 10) / 10;
   active.overviewState = () => ({ mode: "overview",
     cam: camera.position.toArray().map(r1), target: controls.target.toArray().map(r1) });
@@ -1669,11 +1682,11 @@ async function replan() {
   try {
     const r = await planRoute([h.lon, h.lat], [nav.dest.lon, nav.dest.lat], travel);
     if (nav !== mine) return;
-    Object.assign(nav, { route: r, travel, along: 0, error: null, arrived: false });
+    Object.assign(nav, { route: r, travel, along: 0, error: null, arrived: r.distance < 20, bandAt: null });
     active?.nav?.show(r, nav.dest);
   } catch (err) {
     console.warn("route:", err);
-    if (nav === mine) nav.error = "Couldn't plan a route there.";
+    if (nav === mine) nav.error = "There's no route there by road or path.";
   } finally {
     if (nav === mine) { nav.planning = false; nav.plannedAt = performance.now() / 1000; renderNav(); }
   }
@@ -1698,13 +1711,13 @@ function navTick(t) {
 function renderNav() {
   if (!nav) return;
   const step = navEl("v3-nav-step"), meta = navEl("v3-nav-meta");
-  navEl("v3-nav-skip").hidden = nav.arrived || !nav.route;
+  navEl("v3-nav-skip").hidden = nav.arrived || (!nav.route && !nav.error);   // no route (another continent)? you can still skip
   if (nav.arrived) {
     step.textContent = `You've arrived at ${nav.dest.name}`;
     meta.textContent = "";
     return;
   }
-  if (nav.error && !nav.route) { step.textContent = nav.error; meta.textContent = nav.dest.name; return; }
+  if (nav.error && !nav.route) { step.textContent = nav.error; meta.textContent = `${nav.dest.name} · Skip to go there`; return; }
   if (!nav.route || !nav.p) { step.textContent = nav.planning ? "Planning the route…" : "Starting…"; meta.textContent = nav.dest.name; return; }
   const { p, route } = nav;
   const pace = nav.travel === "drive" ? route.distance / Math.max(1, route.duration)

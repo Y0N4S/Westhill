@@ -6,7 +6,7 @@ Reads every country, region, district and city the app can show (the world shape
 writes viewer/data/search/<key>.json.gz: one small file per two-letter prefix of any word of a
 name, so the browser loads only the file for what is typed. Each entry:
     [name, path (the app's #/ route), score, context index, kind]
-    [name, path, score, context index, kind, english name (if different)]
+    [name, path, score, context index, kind, lon, lat, english name (if different)]
 kind: 0 country, 1 region, 2 district, 3 city, 4 approximate town (rule 4). Higher scores first:
 by kind, then by population (from the Overture places in build/, matched by name inside the city)
 or else by size. Context: "Region, Country" shown under the name. Places are also found by their
@@ -100,7 +100,13 @@ def main(viewer):
             score = WEIGHT[kind] + 0.8 * math.log10(max(pop or 0, min(area_km2(bbox) * 300, 1e5)) + 1)
         else:
             score = WEIGHT[kind] + math.log10(area_km2(bbox) + 1)
-        entries.append((name, path, round(score, 2), context, kind, en))
+        lon = lat = None
+        if bbox:
+            w, s_, e, n = bbox
+            lon, lat = (w + (e + 360 if e < w else e)) / 2, (s_ + n) / 2
+            lon = round(lon - 360 if lon > 180 else lon, 4)
+            lat = round(lat, 4)
+        entries.append((name, path, round(score, 2), context, kind, en, lon, lat))
 
     countries = {f["properties"]["id"]: f["properties"] for f in load(os.path.join(world, "countries.geojson.gz"))}
     for cc, c in countries.items():
@@ -171,11 +177,11 @@ def main(viewer):
         nonlocal total, files
         list_ = sorted(list_, key=lambda e: -e[2])
         contexts, index, rows = [], {}, []
-        for nm, path, score, ctx, kind, en in list_:
+        for nm, path, score, ctx, kind, en, lon, lat in list_:
             if ctx not in index:
                 index[ctx] = len(contexts)
                 contexts.append(ctx)
-            rows.append([nm, path, score, index[ctx], kind] + ([en] if en else []))
+            rows.append([nm, path, score, index[ctx], kind, lon, lat] + ([en] if en else []))
         data = json.dumps({"c": contexts, "e": rows}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         f = os.path.join(out, f"{name}.json.gz")
         with open(f, "wb") as fh:

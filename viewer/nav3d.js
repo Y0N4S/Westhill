@@ -7,12 +7,16 @@
 //     profile, which give the line to follow and its turns.
 // Both are free public services on OpenStreetMap data, used lightly: one request per search or route.
 
+import { searchPlaces } from "./search.js";
+
 const PROFILE = { walk: "routed-foot", bike: "routed-bike", drive: "routed-car" };
 const norm = (s) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 
-// Places matching `query`: local points of interest ([{ name, lon, lat, kind }]) whose name
-// contains it, then Nominatim's results within about 30 km of `near` ([lon, lat]).
-// online: false for just the local ones (as you type; Nominatim only on Enter, as it asks).
+// Places matching `query`, anywhere: points of interest in the loaded area ([{ name, lon, lat,
+// kind }]) whose name contains it, then the map's own towns, cities, regions and countries (its
+// search index), then OpenStreetMap's Nominatim (streets, addresses and anything else, anywhere,
+// favouring places near `near` [lon, lat]).
+// online: false for just the first two (as you type; Nominatim only on Enter, as it asks).
 export async function findPlaces(query, near, local = [], online = true) {
   const q = norm(query.trim());
   if (q.length < 2) return [];
@@ -23,8 +27,17 @@ export async function findPlaces(query, near, local = [], online = true) {
     .filter((p, i, all) => !all.slice(0, i).some((o) => o.name === p.name && distM([o.lon, o.lat], [p.lon, p.lat]) < 150))   // one stop per pair
     .slice(0, 4)
     .map((p) => ({ name: p.name, detail: `${p.kind ? `${p.kind.replace(/_/g, " ")} · ` : ""}${fmtDist(p.dist)} away`, lon: p.lon, lat: p.lat }));
-  if (!online) return mine;
-  const d = 0.3;
+  // The map's own places, worldwide (the biggest first).
+  const index = (await searchPlaces(query, 5).catch(() => [])).filter((p) => p.lon != null)
+    .map((p) => ({ name: p.name, detail: `${p.kind}${p.context && p.context !== "Country" ? ` · ${p.context}` : ""} · ${fmtDist(distM([lon, lat], [p.lon, p.lat]))} away`,
+      lon: p.lon, lat: p.lat }));
+  mine.push(...index.filter((p) => !mine.some((m) => m.name === p.name && distM([m.lon, m.lat], [p.lon, p.lat]) < 2000)));
+  // Whole-name matches first, then names starting with what's typed, then the rest (each kept in
+  // its order: nearby first, then the biggest places).
+  const rank = (p) => { const n = norm(p.name); return n === q || n.startsWith(`${q} (`) ? 0 : n.startsWith(q) ? 1 : 2; };
+  const order = (list) => list.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([p]) => p);
+  if (!online) return order(mine);
+  const d = 1;
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=0&q=${encodeURIComponent(query)}`
     + `&viewbox=${lon - d},${lat + d},${lon + d},${lat - d}`;
   let found = [];
@@ -37,7 +50,9 @@ export async function findPlaces(query, near, local = [], online = true) {
     });
   } catch { /* offline: local places only */ }
   const seen = new Set(mine.map((p) => `${p.lon.toFixed(4)},${p.lat.toFixed(4)}`));
-  return [...mine, ...found.filter((p) => !seen.has(`${p.lon.toFixed(4)},${p.lat.toFixed(4)}`))].slice(0, 8);
+  const fresh = found.filter((p) => !seen.has(`${p.lon.toFixed(4)},${p.lat.toFixed(4)}`)
+    && !mine.some((m) => m.name === p.name && distM([m.lon, m.lat], [p.lon, p.lat]) < 2000));
+  return order([...mine, ...fresh]).slice(0, 10);
 }
 
 // A route from `from` to `to` ([lon, lat]) for a way of travel. Returns { coords: [[lon, lat]],

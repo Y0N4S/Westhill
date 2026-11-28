@@ -11,6 +11,7 @@ Canada is left out below country level: the app uses the detailed Canadian shape
 Shapes are simplified to what the map needs at the zoom they are shown at.
 """
 import json
+import shutil
 import re
 import sys
 import time
@@ -122,12 +123,32 @@ def main():
     for s in shapes("region"):
         if s["cc"] and s["region"]:
             regions[s["cc"]].append(s)
+    # Each city goes to the region it lies in (by location: region codes on cities don't always
+    # match the current regions, e.g. after a country redraws them), else the nearest region.
+    import shapely
+    from shapely.geometry import shape as to_shape
+    trees = {}
+    for cc, regs in regions.items():
+        geoms = [shapely.make_valid(to_shape(r["geometry"])) for r in regs]
+        trees[cc] = (shapely.STRtree(geoms), geoms, regs)
     cities = defaultdict(lambda: defaultdict(list))
     for s in shapes("locality"):
-        if s["cc"] and s["cc"] != "CA":
-            cities[s["cc"]][s["region"] if s["region"] in {r["region"] for r in regions.get(s["cc"], [])} else NOREGION].append(s)
+        cc = s["cc"]
+        if not cc or cc == "CA":
+            continue
+        reg = NOREGION
+        if cc in trees:
+            tree, geoms, regs = trees[cc]
+            w, so, e, n = s["bbox"]
+            pt = shapely.Point((w + e) / 2, (so + n) / 2)
+            hits = [i for i in tree.query(pt) if geoms[i].covers(pt)]
+            if not hits:
+                hits = [tree.nearest(pt)]
+            reg = regs[int(hits[0])]["region"]
+        cities[cc][reg].append(s)
     print(f"regions and cities read in {time.time() - t:.0f}s", flush=True)
 
+    shutil.rmtree(out, ignore_errors=True)   # no files left from earlier runs
     countries = []
     for s in shapes("country"):
         cc = s["cc"]
@@ -136,13 +157,11 @@ def main():
         if cc == "CA":
             countries.append(feature({"id": cc, "name": s["name"], "regions": 13}, s))
             continue
-        regs = [r for r in regions.get(cc, []) if cities[cc].get(r["region"])]
-        if cities[cc].get(NOREGION):
-            if regs:   # cities outside any region: keep them in a region of their own
-                regs.append({"region": NOREGION, "name": f"Other places in {s['name']}",
-                             "geometry": s["geometry"], "bbox": s["bbox"]})
-            else:
-                regs = []
+        # Every region is kept so the country map has no holes; regions without mapped
+        # cities are shown but can't be opened.
+        regs = regions.get(cc, []) if len(regions.get(cc, [])) >= 2 else []
+        if not regs:   # no regions (or just one): the country's cities directly
+            cities[cc] = {NOREGION: [c for items in cities[cc].values() for c in items]}
         n_cities = sum(len(v) for v in cities[cc].values())
         countries.append(feature({"id": cc, "name": s["name"], "regions": len(regs), "cities": n_cities}, s))
         if regs:
@@ -150,15 +169,13 @@ def main():
                   [feature({"id": r["region"], "name": r["name"], "cities": len(cities[cc].get(r["region"], []))}, r)
                    for r in sorted(regs, key=lambda r: r["name"])])
         for reg, items in cities[cc].items():
-            if regs and reg not in {r["region"] for r in regs}:
-                continue
             seen, feats = defaultdict(int), []
             for c in sorted(items, key=lambda c: c["name"]):
                 base = slug(c["name"])
                 seen[base] += 1
                 cid = base if seen[base] == 1 else f"{base}-{seen[base]}"
                 feats.append(feature({"id": cid, "name": c["name"], "level": c["level"]}, c))
-            write(out / cc / f"{reg if regs else NOREGION}.geojson", feats)
+            write(out / cc / f"{reg}.geojson", feats)
     write(out / "countries.geojson", [lighter(f) for f in sorted(countries, key=lambda f: f["properties"]["name"])])
     print(f"{len(countries)} countries, {sum(len(v) for v in regions.values())} regions, "
           f"{sum(len(c) for v in cities.values() for c in v.values())} cities", flush=True)

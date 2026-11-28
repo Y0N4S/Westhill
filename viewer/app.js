@@ -70,8 +70,10 @@ async function getJSON(url) {
 const fc = (features) => ({ type: "FeatureCollection", features });
 const EMPTY = fc([]);
 
+const isEmpty = (f) => f.properties.cities === 0;
 function colorize(collection) {
-  collection.features.forEach((f, i) => { f.properties.color = PALETTE[i % PALETTE.length]; });
+  // Places with no mapped cities are grey (and can't be opened).
+  collection.features.forEach((f, i) => { f.properties.color = isEmpty(f) ? "#dcd8cf" : PALETTE[i % PALETTE.length]; });
   return collection;
 }
 
@@ -256,6 +258,7 @@ function hitAt(point) {
   for (const f of [...dots, ...map.queryRenderedFeatures(point, { layers: levels.map((L) => `${L}-fill`) })]) {
     const L = f.layer.id.replace(/-(fill|dot)$/, "");
     if (path[LEVELS.indexOf(L)] === f.id) continue;      // the selected shape is a frame, not a button
+    if (isEmpty(f)) continue;                             // nothing mapped inside
     return { L, f };
   }
   return null;

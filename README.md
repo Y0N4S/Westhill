@@ -17,11 +17,17 @@ to look on a phone. You can't walk through buildings; stepping across into a nei
 that area in turn.
 
 The **walk, bike and car icons** on the right of the 3D view start that activity where you drag one onto the scene
-(facing the way the camera looks), or from the area's centre when clicked; clicking the one in use stops. Cycling is
-faster (5 m/s, 9 with Shift) with handlebars in view. Driving puts you in a car on the nearest street (in the right-hand
-lane) and keeps to drivable roads: W or ↑ to accelerate (50 km/h, 90 with Shift), S or ↓ to brake and reverse, A/D or
-←/→ to steer (more with speed); the mouse looks round while the car keeps its heading. On a phone the left thumb is the
-throttle and steering. Bikes and cars carry on into neighbouring areas like walking.
+(facing the way the camera looks), or from the area's centre when clicked; clicking the one in use stops. Walking is
+first person; cycling and driving are **third person**, with the camera following behind ([`viewer/vehicles3d.js`](viewer/vehicles3d.js)):
+a rider who pedals and leans into turns, or a car whose wheels turn and steer and whose body rolls in corners and
+dips under braking. Both move like real vehicles (a bicycle model: the front wheels steer, the back ones follow, so
+the turning circle depends on the wheelbase): W or ↑ to pedal or accelerate (bike 22 km/h, 36 with Shift; car 50 km/h,
+90 with Shift), S or ↓ to brake (and, in the car, reverse), A/D or ←/→ to steer (less lock at speed, self-centring),
+Space to stop hard. A car starts in the right-hand lane of the nearest street and keeps to drivable roads, sliding
+along the kerb when it meets one; a bike can go anywhere open and slides along walls. Drag (or the right thumb on a
+phone) to look round the vehicle, scroll to bring the camera closer or further; it swings back behind when you move
+off, and pulls in where a building stands in the way. On a phone the left thumb is throttle and steering. Bikes and
+cars carry on into neighbouring areas like walking.
 
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).

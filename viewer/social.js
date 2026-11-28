@@ -427,7 +427,6 @@ async function startCall(peer, video) {
   if (!call || call.id !== id) return;
   call.pc = newPeer();
   for (const t of call.local.getTracks()) call.pc.addTrack(t, call.local);
-  $("call-local").srcObject = video ? call.local : null;
   const offer = await call.pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: video });
   await call.pc.setLocalDescription(offer);
   await signal("offer", { sdp: call.pc.localDescription, video });
@@ -445,7 +444,6 @@ async function acceptCall() {
   if (!call || call.id !== id) return;
   call.pc = newPeer();
   for (const t of call.local.getTracks()) call.pc.addTrack(t, call.local);
-  $("call-local").srcObject = call.video ? call.local : null;
   await call.pc.setRemoteDescription(call.offer);
   for (const c of call.pending.splice(0)) await call.pc.addIceCandidate(c).catch(() => {});
   const answer = await call.pc.createAnswer();
@@ -492,7 +490,6 @@ function endCall(reason, tellOther) {
   call.pc?.close();
   call = null;
   $("call-remote").srcObject = null;
-  $("call-local").srcObject = null;
   $("call-status").textContent = reason;
   for (const id of ["call-accept", "call-decline", "call-hangup", "call-mute", "call-camera"]) $(id).hidden = true;
   setTimeout(() => { if (!call) hideCall(); }, 1800);

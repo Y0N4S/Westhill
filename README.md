@@ -31,7 +31,7 @@ own friendships, messages and call signals, and messages and calls are only poss
 New messages pop up in the corner of the page (click to open the chat); when the site isn't in view, they come as
 system notifications once turned on in the People panel. Calls never take over the screen: an incoming call is a
 small card with Accept and Decline, and a call in progress (with video, if it's a video call) stays in that card,
-which can be dragged anywhere.
+which can be dragged anywhere. Video calls show only the other person, not your own camera.
 
 Calls are peer to peer (WebRTC): the browsers exchange their call setup through Supabase, then audio and video go
 directly between them, never through a server. Public STUN servers help them connect; on some strict networks (some

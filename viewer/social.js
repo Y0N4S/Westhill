@@ -93,6 +93,23 @@ function updateBadge() {
   }
 }
 
+// ---------- notifications ----------
+// While the page is in view: a small pop-up in the corner (click it to open). When it isn't (another
+// tab, minimised): a system notification, if the person turned them on.
+const canNotify = () => "Notification" in window && Notification.permission === "granted";
+function notify(title, body, onOpen, tag) {
+  if (document.hidden && canNotify()) {
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => { window.focus(); n.close(); onOpen?.(); };
+    return;
+  }
+  const t = el("div", { className: "toast", role: "status" }, el("b", { textContent: title }), el("span", { textContent: body }));
+  t.onclick = () => { t.remove(); onOpen?.(); };
+  $("toasts").append(t);
+  while ($("toasts").children.length > 3) $("toasts").firstChild.remove();
+  setTimeout(() => t.remove(), 6000);
+}
+
 // ---------- live updates ----------
 function listen() {
   sb.channel(`people-${me.id}`)
@@ -115,6 +132,7 @@ async function onMessage(m) {
     unread.set(m.sender, (unread.get(m.sender) || 0) + 1);
     updateBadge();
     if (!$("social").hidden) render();
+    notify(nameOf(m.sender), m.body, () => { $("social").hidden = false; openChat(m.sender); }, `msg-${m.sender}`);
   }
 }
 
@@ -146,6 +164,11 @@ function render() {
   tab("requests", "Requests", incoming().length);
   tab("find", "Find people");
   body.append(tabs);
+  if ("Notification" in window && Notification.permission === "default") {
+    const ask = el("button", { type: "button", className: "s-notify", textContent: "Turn on notifications for messages and calls" });
+    ask.onclick = async () => { await Notification.requestPermission(); render(); };
+    body.append(ask);
+  }
 
   if (view.tab === "chats") {
     const list = friends();
@@ -314,7 +337,29 @@ function renderMessages() {
 // ---------- calls ----------
 let call = null;        // { id, peer, video, pc, local, state, pending: [], outgoing, offer, timer }
 
+// The call card can be dragged anywhere by its top part (name and status), kept on screen.
+function makeDraggable(box, handle) {
+  let start = null;
+  handle.addEventListener("pointerdown", (e) => {
+    const r = box.getBoundingClientRect();
+    start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
+    handle.setPointerCapture(e.pointerId);
+    handle.style.cursor = "grabbing";
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    const r = box.getBoundingClientRect();
+    const left = Math.min(innerWidth - r.width, Math.max(0, start.left + e.clientX - start.x));
+    const top = Math.min(innerHeight - r.height, Math.max(0, start.top + e.clientY - start.y));
+    Object.assign(box.style, { left: `${left}px`, top: `${top}px`, right: "auto", bottom: "auto" });
+  });
+  const stop = () => { start = null; handle.style.cursor = ""; };
+  handle.addEventListener("pointerup", stop);
+  handle.addEventListener("pointercancel", stop);
+}
+
 function wireCallButtons() {
+  makeDraggable($("call"), $("call-info"));
   $("social-voice").onclick = () => startCall(view.chat, false);
   $("social-video").onclick = () => startCall(view.chat, true);
   $("call-hangup").onclick = () => endCall("Call ended", true);
@@ -417,6 +462,7 @@ async function onSignal(s) {
     await loadPeople([s.sender]);
     call = { id: s.call_id, peer: s.sender, video: !!s.payload?.video, state: "ringing", outgoing: false, pending: [], offer: s.payload.sdp };
     showCall();
+    if (document.hidden && canNotify()) notify(`Incoming ${call.video ? "video" : "voice"} call`, nameOf(s.sender), null, `call-${s.call_id}`);
     call.timer = setTimeout(() => { if (call?.id === s.call_id && call.state === "ringing") endCall("Missed call", false); }, RING_TIMEOUT);
   } else if (!ours) {
     return;
@@ -455,7 +501,8 @@ function endCall(reason, tellOther) {
 function showCall() {
   const box = $("call");
   box.hidden = false;
-  box.classList.toggle("video", !!call.video);
+  // Video shows only once the call is under way; ringing is just a small notification.
+  box.classList.toggle("video", !!call.video && call.state !== "ringing");
   $("call-name").textContent = nameOf(call.peer);
   $("call-avatar").textContent = nameOf(call.peer).slice(0, 1).toUpperCase();
   const ringing = call.state === "ringing";

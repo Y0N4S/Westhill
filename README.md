@@ -28,6 +28,11 @@ Setup, once: in the Supabase dashboard open **SQL Editor → New query**, paste 
 and run it. It creates the tables with row-level security: everyone signed in can search names, but only sees their
 own friendships, messages and call signals, and messages and calls are only possible between friends.
 
+New messages pop up in the corner of the page (click to open the chat); when the site isn't in view, they come as
+system notifications once turned on in the People panel. Calls never take over the screen: an incoming call is a
+small card with Accept and Decline, and a call in progress (with video, if it's a video call) stays in that card,
+which can be dragged anywhere.
+
 Calls are peer to peer (WebRTC): the browsers exchange their call setup through Supabase, then audio and video go
 directly between them, never through a server. Public STUN servers help them connect; on some strict networks (some
 mobile carriers, company firewalls) a call needs a relay (TURN) server, which isn't set up, so the call can't connect.

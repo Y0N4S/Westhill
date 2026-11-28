@@ -144,6 +144,17 @@ top of each type:
 | Railway, light rail | ballast bed, sleepers, rails |
 | Tram | rails set in the street |
 
+**Nothing stands on the roads.** The tiles give a road's class, not its width, so streets are fitted between the
+buildings beside them: each ground-level road is cut into pieces of about 40 m, the distance from its centre line to
+every nearby wall is measured (0 where a wall crosses it), and where that's less than the cross-section, the
+sidewalks go first, then lane width, then lanes; where there's no room for a car (about 2.1 m clear each side of its
+line) the street is left to walkers and cyclists. A building standing on the centre line of a street cars drive on is
+a mapping error (passages under buildings are mapped as tunnels) and isn't built. Trees and shrubs keep clear of
+roads, railways and bridges; street trees stand beyond the sidewalk; bridge piers shift along the bridge to stay off
+roads, railways and paths underneath (in a river is fine), or are left out. Each part of the world (the area, a
+chunk) keeps to its own stretch of road. Checked by sampling the space a car can take along every drivable road: no
+building, trunk or pier in it (Paris 11th and Toronto's Old East York with chunks).
+
 Centre lines are yellow in the Americas and white elsewhere. Markings, sidewalks and barriers stop short of junctions;
 zebra crossings are painted where footpaths cross streets. Bridges are built by type: concrete parapets on hammerhead
 piers for roads, steel through-trusses for railways, posts and handrails for footbridges. A deck follows the line between the

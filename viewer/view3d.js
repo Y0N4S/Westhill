@@ -8,7 +8,7 @@ import { MapControls } from "./lib/three/MapControls.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind, biomeOf } from "./nature3d.js";
-import { regionOf } from "./classify3d.js";
+import { regionOf, classifyWay } from "./classify3d.js";
 import { makeVehicles } from "./vehicles3d.js";
 import { findPlaces, planRoute, progress, fmtDist, fmtTime } from "./nav3d.js";
 import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
@@ -557,8 +557,43 @@ async function buildContent({ group, keep, project, ground, floorGeo, texBounds,
     return out;
   };
 
+  // Streets come first: a building standing on the centre line of a street cars drive on is a
+  // mapping error (passages under buildings are mapped as tunnels and left out), so it's not
+  // built; every other ground-level footprint (here and round about) is what streets are fitted
+  // between, so road surfaces, sidewalks and cars never run into a wall.
+  const centre = new Map(), CC = 8;
+  for (const f of roads) {
+    const p = f.properties;
+    if (p.brunnel === "bridge" || p.brunnel === "tunnel") continue;
+    const way = classifyWay(p);
+    if (way.rail || way.path || way.id === "track" || way.id === "service") continue;
+    const g = f.geometry, parts = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+    for (const line of parts) {
+      const pts = line.map((c) => project(c));
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i], n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 2));
+        for (let k = 0; k <= n; k++) {
+          const x = ax + (bx - ax) * k / n, y = ay + (by - ay) * k / n, key = `${Math.floor(x / CC)},${Math.floor(y / CC)}`;
+          if (!centre.has(key)) centre.set(key, []);
+          centre.get(key).push([x, y]);
+        }
+      }
+    }
+  }
+  const onStreet = (ring) => {
+    const [x0, y0, x1, y1] = ringBox(ring);
+    for (let gx = Math.floor(x0 / CC); gx <= Math.floor(x1 / CC); gx++) for (let gy = Math.floor(y0 / CC); gy <= Math.floor(y1 / CC); gy++) {
+      for (const q of centre.get(`${gx},${gy}`) || []) if (insideRing(q, ring) && ringDist(q, ring) > 0.5) return true;
+    }
+    return false;
+  };
+  const besideStreets = [];          // ground-level footprints, here and beyond, that streets fit between
+  for (const { f, local } of pieces) {
+    if ((Number(f.properties.render_min_height) || 0) < EYE && !onStreet(local[0])) besideStreets.push(local[0]);
+  }
+
   const bld = buildingBuilder(), types = {};
-  let count = 0, done = 0;
+  let count = 0, done = 0, onStreets = 0;
   for (const { f, poly, local } of pieces) {
     if (count >= MAX_BUILDINGS) break;
     if (pause && ++done % 80 === 0) await pause("80 buildings");
@@ -570,6 +605,7 @@ async function buildContent({ group, keep, project, ground, floorGeo, texBounds,
     const key = `${ring[0][0].toFixed(7)},${ring[0][1].toFixed(7)},${ring.length},${top}`;
     if (seen.has(key)) continue;  // the same piece can be listed twice
     seen.add(key);
+    if (bottom < EYE && onStreet(local[0])) { onStreets++; continue; }
     const w = whole.get(f.group);
     const [bx0, by0, bx1, by1] = ringBox(local[0]);
     // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
@@ -602,7 +638,7 @@ async function buildContent({ group, keep, project, ground, floorGeo, texBounds,
     }
   });
   const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
-  const infra = await buildInfrastructure({ pause, lines, inside, ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding, stencil,
+  const infra = await buildInfrastructure({ pause, lines, besideStreets, inside, ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding, stencil,
     inWater: (p) => waterPolys.some((poly) => { const b = poly.box ??= ringBox(poly[0]);
       return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && insideRing(p, poly[0]) && !poly.slice(1).some((r) => insideRing(p, r)); }) });
   group.add(infra.group);
@@ -614,7 +650,7 @@ async function buildContent({ group, keep, project, ground, floorGeo, texBounds,
   const nature = await buildNature({ pause,
     areas: green.map((f) => ({ kind: greenKind(f.properties),
       polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
-    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2, way: l.way })),
+    buildings: footprints.slice(), roads: lines.map((l) => ({ pts: l.pts, half: (l.way.rail ? l.way.bed : l.way.total) / 2 + (l.bridge ? 1 : 0), way: l.bridge ? null : l.way })),
     water: waterPolys, inside, ground, biome, seed });
   group.add(nature.group);
   keep(nature);
@@ -623,8 +659,17 @@ async function buildContent({ group, keep, project, ground, floorGeo, texBounds,
   const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
   const decks = infra.decks;
   // Roads a car can use (carriageways, bridges included), with their half widths.
-  const drivable = lines.filter((l) => !l.way.rail && !l.way.path && l.way.id !== "track").map((l) => ({ pts: l.pts, half: l.way.carriage / 2 }));
-  return { footprints, lines, decks, pillars: infra.pillars, roadLines, drivable, nature, types, waterPolys };
+  // Roads a car can use, only where they run on this floor: the same road on the next floor (a
+  // chunk) is fitted and lined with trees there, so each part keeps to its own stretch.
+  const drivable = [];
+  for (const l of lines) {
+    if (l.way.rail || l.way.path || l.way.id === "track" || l.way.noCars) continue;
+    for (let i = 1; i < l.pts.length; i++) {
+      const a = l.pts[i - 1], b = l.pts[i];
+      if (inside(a) || inside(b) || inside([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])) drivable.push({ pts: [a, b], half: l.way.carriage / 2 });
+    }
+  }
+  return { footprints, lines, decks, pillars: infra.pillars, roadLines, drivable, nature, types, waterPolys, onStreets, narrowed: infra.narrowed };
 }
 
 async function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style }) {

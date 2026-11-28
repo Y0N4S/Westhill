@@ -32,12 +32,14 @@ const STREETS = new Set(["primary", "secondary", "tertiary", "minor"]);
 // so pieces of one area or map chunk never draw on another's ground).
 // pause: when given, awaited now and then, so a map chunk's roads are built over several frames.
 export async function buildInfrastructure({ lines, inside, ground = () => 0, step = 6, americas = false, blocked = () => false,
-  inWater = () => false, stencil = 1, pause = null }) {
+  inWater = () => false, stencil = 1, pause = null, besideStreets = [] }) {
   let work = 0;
   const group = new THREE.Group();
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
   for (const l of lines) l.way = classifyWay(l.props || { class: l.cls }, americas);
+  // Streets fitted between the buildings beside them (replacing each street with fitted pieces).
+  const narrowed = besideStreets.length ? fitStreets(lines, besideStreets) : 0;
   // Ground pieces draw only where the floor is (stencil 1, written by the floor).
   const onFloor = (mat) => overGround(Object.assign(mat, {
     stencilWrite: true, stencilRef: stencil, stencilFunc: THREE.EqualStencilFunc,
@@ -129,6 +131,7 @@ export async function buildInfrastructure({ lines, inside, ground = () => 0, ste
   const below = crossingIndex(ways);
   const clearance = (p, dir) => Math.max(inWater(p) ? 2.5 : 0, below(p, dir));
   const decks = buildDecks(lines.filter((l) => l.bridge), inside, ground, clearance);
+  const onWay = wayIndex(ways);
   const deckGeos = [], lineGeos = [], pillars = [];
   for (const d of decks) {
     const w = d.way, width = w.rail ? w.bed + 1.2 : Math.max(2.4, (w.carriage ?? w.lane) + 2 * (w.sidewalk || 0) + 1);
@@ -148,7 +151,17 @@ export async function buildInfrastructure({ lines, inside, ground = () => 0, ste
     }
     // Piers where the deck is high enough to need them.
     const every = w.path ? 20 : w.rail ? 25 : PILLAR_EVERY;
-    for (let s = Math.ceil(d.from / every) * every + every / 2; s < d.to; s += every) {
+    for (let s0 = Math.ceil(d.from / every) * every + every / 2; s0 < d.to; s0 += every) {
+      // A pier never stands on a road, railway or path below (in a river is fine): shift it along
+      // the bridge to the nearest clear spot (within a third of the spacing), or leave it out.
+      let s = null;
+      for (const off of [0, 3, -3, 6, -6, 9, -9]) {
+        const t = s0 + off;
+        if (t <= d.from || t >= d.to || Math.abs(off) > every / 3) continue;
+        const at = d.at(t).p;
+        if (!onWay(at, Math.max(0.6, width * 0.06))) { s = t; break; }
+      }
+      if (s === null) continue;
       const { p, hh } = d.at(s), g0 = ground(p);
       if (hh - g0 < 2.5) continue;
       const q = d.at(Math.min(d.to, s + 1)).p, l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
@@ -168,7 +181,134 @@ export async function buildInfrastructure({ lines, inside, ground = () => 0, ste
   addMerged(lineGeos, new THREE.MeshLambertMaterial({ color: "#5d6067" }));
   if (!kit.empty) group.add(new THREE.Mesh(keep(kit.geometry()), keep(new THREE.MeshLambertMaterial({ vertexColors: true }))));
 
-  return { group, decks, pillars, dispose: () => disposables.forEach((d) => d.dispose()) };
+  return { group, decks, pillars, narrowed, dispose: () => disposables.forEach((d) => d.dispose()) };
+}
+
+// ---------- streets fitted between buildings ----------
+// The tiles give a road's class, not its width; the cross-section for the class can be wider than
+// the street really is, running the road (and the cars on it) into the buildings beside it. Each
+// ground-level road is cut into pieces of about 40 m; across each piece, every 4 m, the free space
+// to the nearest building on either side is measured, and where it's narrower than the
+// cross-section, the sidewalks go first, then lane width, then lanes. Changes `lines` in place;
+// returns how many pieces were narrowed.
+const PIECE = 40, CAR_ROOM = 2.1;   // half-widths (m): a car needs about this much clear each side of its line
+function fitStreets(lines, rings) {
+  const grid = new Map(), C = 20;
+  rings.forEach((ring, k) => {
+    const [x0, y0, x1, y1] = ring.reduce((b, [x, y]) => [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)], [Infinity, Infinity, -Infinity, -Infinity]);
+    for (let gx = Math.floor(x0 / C); gx <= Math.floor(x1 / C); gx++) for (let gy = Math.floor(y0 / C); gy <= Math.floor(y1 / C); gy++) {
+      const key = `${gx},${gy}`;
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(k);
+    }
+  });
+  // How far a ray goes from p along d before it meets a building wall (up to max).
+  const reach = (p, d, max) => {
+    let best = max;
+    const seen = new Set();
+    for (let t = 0; t <= max + C; t += C / 2) {
+      const q = [p[0] + d[0] * t, p[1] + d[1] * t];
+      for (const k of grid.get(`${Math.floor(q[0] / C)},${Math.floor(q[1] / C)}`) || []) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const r = rings[k];
+        for (let i = 1; i < r.length; i++) {
+          const a = r[i - 1], b = r[i], ex = b[0] - a[0], ey = b[1] - a[1];
+          const den = d[0] * ey - d[1] * ex;
+          if (Math.abs(den) < 1e-9) continue;
+          const wx = a[0] - p[0], wy = a[1] - p[1];
+          const tt = (wx * ey - wy * ex) / den, u = (wx * d[1] - wy * d[0]) / den;
+          if (tt >= 0 && u >= 0 && u <= 1 && tt < best) best = tt;
+        }
+      }
+    }
+    return best;
+  };
+  let narrowed = 0;
+  const out = [];
+  for (const l of lines) {
+    const w = l.way;
+    if (l.bridge || w.rail || w.path || l.pts.length < 2) { out.push(l); continue; }
+    // Cut into pieces of about PIECE m.
+    const pieces = [];
+    let cur = [l.pts[0]], run = 0;
+    for (let i = 1; i < l.pts.length; i++) {
+      let [ax, ay] = l.pts[i - 1];
+      const [bx, by] = l.pts[i];
+      let segLen = Math.hypot(bx - ax, by - ay);
+      while (run + segLen > PIECE) {
+        const t = (PIECE - run) / segLen, cut = [ax + (bx - ax) * t, ay + (by - ay) * t];
+        cur.push(cut);
+        pieces.push(cur);
+        cur = [cut];
+        segLen -= PIECE - run;
+        [ax, ay] = cut;
+        run = 0;
+      }
+      cur.push([bx, by]);
+      run += segLen;
+    }
+    if (cur.length > 1) pieces.push(cur);
+    for (const pts of pieces) {
+      // Free half-width across this piece.
+      const want = w.total / 2;
+      let free = Infinity;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i], len = Math.hypot(bx - ax, by - ay);
+        if (!len) continue;
+        const n = [-(by - ay) / len, (bx - ax) / len];
+        for (let s = 0; s <= len; s += 4) {
+          const p = [ax + (bx - ax) * s / len, ay + (by - ay) * s / len];
+          free = Math.min(free, reach(p, n, want + 1), reach(p, [-n[0], -n[1]], want + 1));
+        }
+      }
+      // Every wall near the piece: its distance to the centre line (0 where it crosses it, as a
+      // wall across a driveway does, which the sideways measuring above runs parallel to).
+      const bx0 = Math.min(...pts.map((p) => p[0])) - want, by0 = Math.min(...pts.map((p) => p[1])) - want;
+      const bx1 = Math.max(...pts.map((p) => p[0])) + want, by1 = Math.max(...pts.map((p) => p[1])) + want;
+      const near = new Set();
+      for (let gx = Math.floor(bx0 / C); gx <= Math.floor(bx1 / C); gx++) for (let gy = Math.floor(by0 / C); gy <= Math.floor(by1 / C); gy++) {
+        for (const k of grid.get(`${gx},${gy}`) || []) near.add(k);
+      }
+      for (const k of near) {
+        const r = rings[k];
+        for (let j = 1; j < r.length; j++) {
+          const a = r[j - 1], b = r[j];
+          if (Math.max(a[0], b[0]) < bx0 || Math.min(a[0], b[0]) > bx1 || Math.max(a[1], b[1]) < by0 || Math.min(a[1], b[1]) > by1) continue;
+          for (let i = 1; i < pts.length; i++) free = Math.min(free, segSegDist(a, b, pts[i - 1], pts[i]));
+        }
+      }
+      // Narrowed where the free space is less than the cross-section, and closed to cars where
+      // it's less than a car needs (even a lane that is no wider than its own surface).
+      const fitted = free < Math.max(want, CAR_ROOM) ? fitWay(w, free) : w;
+      if (fitted !== w) narrowed++;
+      out.push({ ...l, pts, way: fitted });
+    }
+  }
+  lines.length = 0;
+  lines.push(...out);
+  return narrowed;
+}
+// Shortest distance between two segments (0 if they cross).
+function segSegDist(a, b, c, d) {
+  const cross = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
+  if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0))) return 0;
+  const pd = (p, s0, s1) => segDist(p[0], p[1], { ax: s0[0], ay: s0[1], bx: s1[0], by: s1[1] });
+  return Math.min(pd(a, c, d), pd(b, c, d), pd(c, a, b), pd(d, a, b));
+}
+// A cross-section narrowed to a free half-width: sidewalks first, then lane width, then lanes.
+function fitWay(w, free) {
+  const half = Math.max(1.5, free - 0.2);
+  const sidewalk = Math.max(0, Math.min(w.sidewalk, half - w.carriage / 2));
+  const carriage = Math.max(3, Math.min(w.carriage, 2 * (half - sidewalk)));
+  let lanes = w.lanes, shoulder = w.shoulder;
+  let lane = (carriage - 2 * shoulder) / lanes;
+  while (lanes > 1 && lane < 2.7) { lanes--; lane = (carriage - 2 * shoulder) / lanes; }
+  if (lane < 2.6) { shoulder = 0; lane = carriage / lanes; }
+  const centre = lanes < 2 && !w.oneway ? "none" : w.centre;
+  // Too narrow for a car (about 1.8 m wide, with room each side): walk or cycle it, don't drive.
+  return { ...w, sidewalk, carriage, lanes, lane, shoulder, centre, total: carriage + 2 * sidewalk, fitted: true, noCars: free < CAR_ROOM };
 }
 
 // ---------- parts ----------
@@ -359,6 +499,22 @@ function crossingIndex(ways) {
     }
     return need;
   };
+}
+
+// Is a point on any ground-level way (road with its sidewalks, railway bed, path), plus a margin?
+function wayIndex(ways) {
+  const grid = new Map(), C = 25;
+  for (const l of ways) for (let i = 1; i < l.pts.length; i++) {
+    const [ax, ay] = l.pts[i - 1], [bx, by] = l.pts[i], w = l.way, half = (w.rail ? w.bed : w.total ?? w.lane) / 2;
+    for (let gx = Math.floor((Math.min(ax, bx) - half) / C); gx <= Math.floor((Math.max(ax, bx) + half) / C); gx++) {
+      for (let gy = Math.floor((Math.min(ay, by) - half) / C); gy <= Math.floor((Math.max(ay, by) + half) / C); gy++) {
+        const k = `${gx},${gy}`;
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push({ ax, ay, bx, by, half });
+      }
+    }
+  }
+  return ([x, y], margin = 0) => (grid.get(`${Math.floor(x / C)},${Math.floor(y / C)}`) || []).some((s) => segDist(x, y, s) < s.half + margin);
 }
 
 // Is a point on a road's carriageway (plus a margin)?

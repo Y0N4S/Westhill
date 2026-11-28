@@ -28,15 +28,17 @@ const STREETS = new Set(["primary", "secondary", "tertiary", "minor"]);
 // inside(p): whether a local point is in the area. ground([x, y]): ground height there (m).
 // blocked(p): whether a point is inside a building (no street lights there). americas: yellow
 // centre lines. Returns { group, decks, pillars, dispose }; each line gets its `way` type.
+// stencil: the stencil value of the floor these ground pieces belong to (each floor has its own,
+// so pieces of one area or map chunk never draw on another's ground).
 export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6, americas = false, blocked = () => false,
-  inWater = () => false }) {
+  inWater = () => false, stencil = 1 }) {
   const group = new THREE.Group();
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
   for (const l of lines) l.way = classifyWay(l.props || { class: l.cls }, americas);
   // Ground pieces draw only where the floor is (stencil 1, written by the floor).
   const onFloor = (mat) => overGround(Object.assign(mat, {
-    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc,
+    stencilWrite: true, stencilRef: stencil, stencilFunc: THREE.EqualStencilFunc,
     stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp }));
 
   const ways = lines.filter((l) => !l.bridge);

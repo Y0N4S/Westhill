@@ -13,8 +13,17 @@ At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just 
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
 **Walk** switches to first person at eye height (1.7 m), keeping half a metre from walls, starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
-to look on a phone. You can't walk through buildings; stepping across into a neighbouring area of the same city loads
-that area in turn.
+to look on a phone. You can't walk through buildings.
+
+**Streaming map while walking, cycling or driving** (`makeStreamer` in [`viewer/view3d.js`](viewer/view3d.js)): the
+ground round you is cut into 320 m square chunks on a fixed grid, each with its own street-map floor, terrain,
+buildings, roads, bridges and plants, built one at a time, so you can go on in any direction without reloading:
+crossing out of the area you opened no longer loads the next neighbourhood. Which chunks load depends on where you
+are, where you're heading and how fast: a point ahead of you (further at speed, up to 600 m) is loaded first, the
+radius grows with speed (about 450 m walking, 1 km driving), and chunks well behind are cleared (at most 56 kept).
+The fog sits at the edge of what's loaded; where the map under you isn't loaded yet you wait a moment ("Loading the
+map round you"). The area you opened keeps its own floor; chunks fill in round it, and each floor draws only its own
+roads and water. Navigation's Skip goes straight to the destination and the map loads there.
 
 The **walk, bike and car icons** on the right of the 3D view start that activity where you drag one onto the scene
 (facing the way the camera looks), or from the area's centre when clicked; clicking the one in use stops. Walking is
@@ -27,7 +36,7 @@ Space to stop hard. A car starts in the right-hand lane of the nearest street an
 along the kerb when it meets one; a bike can go anywhere open and slides along walls. Drag (or the right thumb on a
 phone) to look round the vehicle, scroll to bring the camera closer or further; it swings back behind when you move
 off, and pulls in where a building stands in the way. On a phone the left thumb is throttle and steering. Bikes and
-cars carry on into neighbouring areas like walking.
+cars carry on beyond the area like walking (the map streams round you).
 
 The **gear** under the three icons opens the control settings, which apply at once and are kept in the browser: mouse
 and touch look sensitivity, inverted up/down look, walking speed, cycling and driving top speeds (shown in km/h),
@@ -41,8 +50,9 @@ you're travelling (walking, cycling or driving; starting a walk if you weren't) 
 [FOSSGIS OSRM servers](https://routing.openstreetmap.de), shows it as a blue line on the minimap (an arrow on the rim
 points to a destination beyond it) and a blue band on the ground, and guides you: the next turn and how far to it,
 the distance and time left. Leaving the route, or switching between walking, bike and car, plans it again; within
-20 m you've arrived. **Skip to destination** takes you straight there: in this area, or by opening the area at the
-destination (found from the map's own countries, regions, cities and neighbourhoods) and carrying on there.
+20 m you've arrived. **Skip to destination** takes you straight there: while travelling, the map streams in round the
+destination; otherwise by opening the area at the destination (found from the map's own countries, regions, cities
+and neighbourhoods) and carrying on there.
 **End** stops navigating. Both services are free public ones on OpenStreetMap data, used once per search or route;
 they receive only what you type and the map points of the route, nothing about you.
 

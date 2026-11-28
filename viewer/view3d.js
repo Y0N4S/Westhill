@@ -121,7 +121,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country });
+    buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false; $("v3-modes").hidden = false; $("v3-where").hidden = !!nav;
     if (resume?.mode === "walk") {
@@ -259,14 +259,7 @@ async function renderArea(area, style) {
   box.style.cssText = `position:fixed;left:-${width + 100}px;top:0;width:${width}px;height:${height}px;`;
   document.body.append(box);
 
-  // The floor is only the ground: flat building outlines and floating labels are left out,
-  // because the 3D buildings stand in their place. Street names stay.
-  const floorStyle = JSON.parse(JSON.stringify(style));
-  for (const layer of floorStyle.layers) {
-    if (["building", "place-major", "place-minor", "poi", "housenumber"].includes(layer.id)) {
-      layer.layout = { ...layer.layout, visibility: "none" };
-    }
-  }
+  const floorStyle = floorStyleOf(style);
   const m = new maplibregl.Map({
     container: box, style: floorStyle, bounds: [[w, s], [e, n]], fitBoundsOptions: { padding: 0 },
     interactive: false, attributionControl: false, pixelRatio: 1, fadeDuration: 0,
@@ -277,28 +270,44 @@ async function renderArea(area, style) {
       const t = setTimeout(() => reject(new Error("map tiles took too long")), 30000);
       m.once("idle", () => { clearTimeout(t); resolve(); });
     });
-    const copy = document.createElement("canvas");
-    copy.width = width;
-    copy.height = height;
-    copy.getContext("2d").drawImage(m.getCanvas(), 0, 0, width, height);
-    const b = m.getBounds();
-    // The building layer is hidden on the floor but its data is still in the loaded tiles.
-    const buildings = tileBuildings(m.querySourceFeatures("osm", { sourceLayer: "building" }));
-    // Roads, railways and bridges (tunnels are underground, so left out), and water.
-    const roads = m.querySourceFeatures("osm", { sourceLayer: "transportation" })
-      .filter((f) => ROAD_CLASSES.includes(f.properties.class) && f.properties.brunnel !== "tunnel");
-    const water = m.querySourceFeatures("osm", { sourceLayer: "water" });
-    // Green areas (woods, parks, grass, ...) for trees and grass.
-    const green = ["landcover", "landuse", "park"].flatMap((layer) => m.querySourceFeatures("osm", { sourceLayer: layer }))
-      .filter((f) => greenKind(f.properties));
-    // Land use and points of interest, to tell what each building is (houses, shops, school, ...).
-    const landuse = m.querySourceFeatures("osm", { sourceLayer: "landuse" }).filter((f) => f.properties.class);
-    const pois = m.querySourceFeatures("osm", { sourceLayer: "poi" }).filter((f) => f.geometry.type === "Point");
-    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water, green, landuse, pois };
+    return snapshot(m, width, height);
   } finally {
     m.remove();
     box.remove();
   }
+}
+
+// The floor is only the ground: flat building outlines and floating labels are left out, because
+// the 3D buildings stand in their place. Street names stay.
+function floorStyleOf(style) {
+  const floorStyle = JSON.parse(JSON.stringify(style));
+  for (const layer of floorStyle.layers) {
+    if (["building", "place-major", "place-minor", "poi", "housenumber"].includes(layer.id)) {
+      layer.layout = { ...layer.layout, visibility: "none" };
+    }
+  }
+  return floorStyle;
+}
+// A drawn map's picture and the features in its loaded tiles.
+function snapshot(m, width, height) {
+  const copy = document.createElement("canvas");
+  copy.width = width;
+  copy.height = height;
+  copy.getContext("2d").drawImage(m.getCanvas(), 0, 0, width, height);
+  const b = m.getBounds();
+  // The building layer is hidden on the floor but its data is still in the loaded tiles.
+  const buildings = tileBuildings(m.querySourceFeatures("osm", { sourceLayer: "building" }));
+  // Roads, railways and bridges (tunnels are underground, so left out), and water.
+  const roads = m.querySourceFeatures("osm", { sourceLayer: "transportation" })
+    .filter((f) => ROAD_CLASSES.includes(f.properties.class) && f.properties.brunnel !== "tunnel");
+  const water = m.querySourceFeatures("osm", { sourceLayer: "water" });
+  // Green areas (woods, parks, grass, ...) for trees and grass.
+  const green = ["landcover", "landuse", "park"].flatMap((layer) => m.querySourceFeatures("osm", { sourceLayer: layer }))
+    .filter((f) => greenKind(f.properties));
+  // Land use and points of interest, to tell what each building is (houses, shops, school, ...).
+  const landuse = m.querySourceFeatures("osm", { sourceLayer: "landuse" }).filter((f) => f.properties.class);
+  const pois = m.querySourceFeatures("osm", { sourceLayer: "poi" }).filter((f) => f.geometry.type === "Point");
+  return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water, green, landuse, pois };
 }
 
 // A building that crosses a tile edge comes once per tile, each piece reaching a little past the
@@ -401,7 +410,8 @@ function groundGrid(x0, y0, x1, y1, cell, ground, lift) {
 
 // White where the polygons are, over a local box: used to cut a ground grid to their shape.
 // fade: { fadeFrom, fadeTo } metres from the box's centre: fully shown inside fadeFrom, gone past fadeTo.
-function maskTexture(polys, [x0, y0, x1, y1], width, height, fade = null) {
+// clip: another mask (canvas) covering the same box; the result is cut to it.
+function maskTexture(polys, [x0, y0, x1, y1], width, height, fade = null, clip = null) {
   const c = document.createElement("canvas");
   c.width = width;
   c.height = height;
@@ -426,6 +436,11 @@ function maskTexture(polys, [x0, y0, x1, y1], width, height, fade = null) {
     g.globalCompositeOperation = "multiply";
     g.fillStyle = grad;
     g.fillRect(0, 0, width, height);
+    g.globalCompositeOperation = "source-over";
+  }
+  if (clip) {
+    g.globalCompositeOperation = "multiply";
+    g.drawImage(clip, 0, 0, width, height);
     g.globalCompositeOperation = "source-over";
   }
   const t = new THREE.CanvasTexture(c);
@@ -483,7 +498,129 @@ function mipChain(image) {
 // ---------- step 2: the 3D scene ----------
 const toLocalRing = (ring, project) => ring.map((c) => project(c));
 
-function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country }) {
+// What stands on one floor (the area's, or a map chunk's): water, buildings, roads and railways
+// with bridges and street furniture, and plants. inside(p): whether a local point belongs to this
+// floor (things are built once, by the floor they start in). stencil: this floor's stencil value.
+// clip: the floor's mask (water is cut to it). Returns what walking needs: footprints, decks,
+// roads, and the plants (for the wind).
+function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip = null, cell, inside, stencil, region, biome, seed,
+  buildings, roads, water, green, landuse, pois }) {
+  const [tx0, ty0, tx1, ty1] = texBounds;
+  // Water: the floor mesh again, a little higher, cut to the water areas, so it lies exactly on the ground.
+  const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
+    .map((poly) => poly.map((ring) => ring.map((c) => project(c))).filter((r) => r.length >= 4));
+  if (waterPolys.length) {
+    const waterGeo = keep(floorGeo.clone());
+    waterGeo.translate(0, 0.08, 0);
+    const waterMask = keep(maskTexture(waterPolys, [tx0, ty0, tx1, ty1], 2048, 2048, null, clip));
+    const waterMesh = new THREE.Mesh(waterGeo, keep(overGround(new THREE.MeshPhongMaterial({ color: "#4f86b0", specular: "#cfe3f5",
+      shininess: 90, alphaMap: waterMask, alphaTest: 0.5, stencilWrite: true, stencilRef: stencil, stencilFunc: THREE.EqualStencilFunc,
+      stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp }))));
+    waterMesh.renderOrder = 1;
+    group.add(waterMesh);
+  }
+
+  // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
+  // A building cut at tile edges comes in pieces: its style, colour and size come from the whole.
+  const seen = new Set(), footprints = [], whole = new Map();
+  const pieces = buildings.flatMap((f) => polygonsOf(f.geometry).map((poly) => ({ f, poly, local: poly.map((r) => toLocalRing(r, project)) })));
+  for (const { f, local } of pieces) {
+    const w = whole.get(f.group) || { area: 0, base: Infinity, pieces: 0, seed: local[0][0] };
+    w.area += ringArea(local[0]);
+    for (const p of local[0]) if (p[0] < w.seed[0] || (p[0] === w.seed[0] && p[1] < w.seed[1])) w.seed = p;   // the same for every piece order
+    w.base = Math.min(w.base, ...local[0].map(ground));
+    w.pieces++;
+    whole.set(f.group, w);
+  }
+  // What each building is used for: the land use it stands in (smallest area wins) and the points
+  // of interest inside it (shops, school, church, ...).
+  const uses = landuse.flatMap((f) => polygonsOf(f.geometry).map((poly) => {
+    const ring = toLocalRing(poly[0], project);
+    return { cls: f.properties.class, ring, size: ringArea(ring), box: ringBox(ring) };
+  })).sort((a, b) => a.size - b.size);
+  const useAt = ([x, y]) => uses.find((u) => x >= u.box[0] && x <= u.box[2] && y >= u.box[1] && y <= u.box[3] && insideRing([x, y], u.ring))?.cls;
+  const poiGrid = new Map();
+  for (const f of pois) {
+    const [x, y] = project(f.geometry.coordinates), k = `${Math.floor(x / 20)},${Math.floor(y / 20)}`;
+    if (!poiGrid.has(k)) poiGrid.set(k, []);
+    poiGrid.get(k).push({ x, y, cls: f.properties.class });
+  }
+  const poisIn = (ring) => {
+    const [x0, y0, x1, y1] = ringBox(ring), out = [];
+    for (let gx = Math.floor(x0 / 20); gx <= Math.floor(x1 / 20); gx++) for (let gy = Math.floor(y0 / 20); gy <= Math.floor(y1 / 20); gy++) {
+      for (const q of poiGrid.get(`${gx},${gy}`) || []) if (insideRing([q.x, q.y], ring)) out.push(q.cls);
+    }
+    return out;
+  };
+
+  const bld = buildingBuilder(), types = {};
+  let count = 0;
+  for (const { f, poly, local } of pieces) {
+    if (count >= MAX_BUILDINGS) break;
+    const top = Number(f.properties.render_height) || 8;
+    const bottom = Number(f.properties.render_min_height) || 0;
+    if (top <= bottom) continue;
+    const ring = poly[0];
+    if (ring.length < 4 || !inside(local[0][0])) continue;
+    const key = `${ring[0][0].toFixed(7)},${ring[0][1].toFixed(7)},${ring.length},${top}`;
+    if (seen.has(key)) continue;  // the same piece can be listed twice
+    seen.add(key);
+    const w = whole.get(f.group);
+    const [bx0, by0, bx1, by1] = ringBox(local[0]);
+    // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
+    // building's, so its pieces line up). Type, roof, facade and details from the generators.
+    const type = generateBuilding(bld, { poly: local, base: w.base, top, bottom, area: w.area, seed: w.seed, whole: w.pieces === 1,
+      landuse: useAt([(bx0 + bx1) / 2, (by0 + by1) / 2]), pois: poisIn(local[0]), colour: f.properties.colour, region });
+    if (type) { types[type] = (types[type] || 0) + 1; count++; }
+    if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
+  }
+  if (!bld.empty) group.add(new THREE.Mesh(keep(bld.geometry()), keep(buildingMaterial())));
+
+  // Infrastructure: roads, bridges, railways and water (local metres).
+  const lines = [];
+  for (const f of roads) {
+    const g = f.geometry, p = f.properties;
+    const parts = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+    for (const line of parts) {
+      if (line.length > 1) lines.push({ pts: line.map((c) => project(c)), cls: p.class, props: p, bridge: p.brunnel === "bridge", layer: p.layer });
+    }
+  }
+  // Footprint grid, so street lights aren't put inside buildings.
+  const fpGrid = new Map();
+  footprints.forEach((r) => {
+    const [x0, y0, x1, y1] = ringBox(r);
+    for (let gx = Math.floor(x0 / 25); gx <= Math.floor(x1 / 25); gx++) for (let gy = Math.floor(y0 / 25); gy <= Math.floor(y1 / 25); gy++) {
+      const k = `${gx},${gy}`;
+      if (!fpGrid.has(k)) fpGrid.set(k, []);
+      fpGrid.get(k).push(r);
+    }
+  });
+  const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
+  const infra = buildInfrastructure({ lines, inside, ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding, stencil,
+    inWater: (p) => waterPolys.some((poly) => { const b = poly.box ??= ringBox(poly[0]);
+      return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && insideRing(p, poly[0]) && !poly.slice(1).some((r) => insideRing(p, r)); }) });
+  group.add(infra.group);
+  keep(infra);
+  // Bridge pillars are obstacles when walking underneath.
+  for (const [x, y] of infra.pillars) footprints.push([[x - 0.7, y - 0.7], [x + 0.7, y - 0.7], [x + 0.7, y + 0.7], [x - 0.7, y + 0.7], [x - 0.7, y - 0.7]]);
+  // Trees and grass in the green areas; tree trunks are obstacles when walking.
+  const nature = buildNature({
+    areas: green.map((f) => ({ kind: greenKind(f.properties),
+      polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
+    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2, way: l.way })),
+    water: waterPolys, inside, ground, biome, seed });
+  group.add(nature.group);
+  keep(nature);
+  for (const [x, y] of nature.trunks) footprints.push([[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3], [x - 0.3, y + 0.3], [x - 0.3, y - 0.3]]);
+  // Streets at ground level (not railways or footpaths), so walking can start on one.
+  const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
+  const decks = infra.decks;
+  // Roads a car can use (carriageways, bridges included), with their half widths.
+  const drivable = lines.filter((l) => !l.way.rail && !l.way.path && l.way.id !== "track").map((l) => ({ pts: l.pts, half: l.way.carriage / 2 }));
+  return { footprints, lines, decks, pillars: infra.pillars, roadLines, drivable, nature, types, waterPolys };
+}
+
+function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style }) {
   const project = makeProjection(area);
   // Ground height (m) at a local point, relative to the ground at the middle of the area.
   const [cw, cs, ce, cn] = area.properties.bbox;
@@ -542,20 +679,6 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   floor.renderOrder = 0;
   scene.add(floor);
 
-  // Water: the floor mesh again, a little higher, cut to the water areas, so it lies exactly on the ground.
-  const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
-    .map((poly) => poly.map((ring) => ring.map((c) => project(c))).filter((r) => r.length >= 4));
-  if (waterPolys.length) {
-    const waterGeo = keep(floorGeo.clone());
-    waterGeo.translate(0, 0.08, 0);
-    const waterMask = keep(maskTexture(waterPolys, [tx0, ty0, tx1, ty1], 2048, 2048));
-    const waterMesh = new THREE.Mesh(waterGeo, keep(overGround(new THREE.MeshPhongMaterial({ color: "#4f86b0", specular: "#cfe3f5",
-      shininess: 90, alphaMap: waterMask, alphaTest: 0.5, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc,
-      stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp }))));
-    waterMesh.renderOrder = 1;
-    scene.add(waterMesh);
-  }
-
   // Edge of the area: a skirt from the ground down below the lowest point, so it reads as a solid tile.
   const depth = Math.max(4, size * 0.02);
   const edge = areaLocal.flatMap((poly) => poly.map((ring) => resampleRing(ring, cell)));
@@ -566,74 +689,31 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   // Neighbouring areas as plain ground, so it's clear where you can walk on to (their map loads
   // when you step onto them). Kept a little lower, so the area's own floor always wins at the edge.
   // They are drawn in the background colour (unlit), so they blend into the sky around the area.
+  let nbPlane = null;      // hidden while travelling: streamed chunks cover the ground round the area
   if (nbLocal.length) {
     const ex = [x0 - (x1 - x0) / 2, y0 - (y1 - y0) / 2, x1 + (x1 - x0) / 2, y1 + (y1 - y0) / 2];
     const nbGeo = keep(groundGrid(...ex, cell * 2, elevation, -0.15).geometry);
     const nbMask = keep(maskTexture(nbLocal.flatMap((n) => n.polys), ex, 1024, 1024));
-    scene.add(new THREE.Mesh(nbGeo, keep(new THREE.MeshBasicMaterial({ color: SKY, alphaMap: nbMask, alphaTest: 0.5 }))));
+    nbPlane = new THREE.Mesh(nbGeo, keep(new THREE.MeshBasicMaterial({ color: SKY, alphaMap: nbMask, alphaTest: 0.5 })));
+    scene.add(nbPlane);
   }
-
-  // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
-  // A building cut at tile edges comes in pieces: its style, colour and size come from the whole.
-  const seen = new Set(), footprints = [], whole = new Map();
-  const pieces = buildings.flatMap((f) => polygonsOf(f.geometry).map((poly) => ({ f, poly, local: poly.map((r) => toLocalRing(r, project)) })));
-  for (const { f, local } of pieces) {
-    const w = whole.get(f.group) || { area: 0, base: Infinity, pieces: 0, seed: local[0][0] };
-    w.area += ringArea(local[0]);
-    for (const p of local[0]) if (p[0] < w.seed[0] || (p[0] === w.seed[0] && p[1] < w.seed[1])) w.seed = p;   // the same for every piece order
-    w.base = Math.min(w.base, ...local[0].map(ground));
-    w.pieces++;
-    whole.set(f.group, w);
-  }
-  // What each building is used for: the land use it stands in (smallest area wins) and the points
-  // of interest inside it (shops, school, church, ...).
-  const uses = landuse.flatMap((f) => polygonsOf(f.geometry).map((poly) => {
-    const ring = toLocalRing(poly[0], project);
-    return { cls: f.properties.class, ring, size: ringArea(ring), box: ringBox(ring) };
-  })).sort((a, b) => a.size - b.size);
-  const useAt = ([x, y]) => uses.find((u) => x >= u.box[0] && x <= u.box[2] && y >= u.box[1] && y <= u.box[3] && insideRing([x, y], u.ring))?.cls;
-  const poiGrid = new Map();
-  for (const f of pois) {
-    const [x, y] = project(f.geometry.coordinates), k = `${Math.floor(x / 20)},${Math.floor(y / 20)}`;
-    if (!poiGrid.has(k)) poiGrid.set(k, []);
-    poiGrid.get(k).push({ x, y, cls: f.properties.class });
-  }
-  const poisIn = (ring) => {
-    const [x0, y0, x1, y1] = ringBox(ring), out = [];
-    for (let gx = Math.floor(x0 / 20); gx <= Math.floor(x1 / 20); gx++) for (let gy = Math.floor(y0 / 20); gy <= Math.floor(y1 / 20); gy++) {
-      for (const q of poiGrid.get(`${gx},${gy}`) || []) if (insideRing([q.x, q.y], ring)) out.push(q.cls);
-    }
-    return out;
-  };
 
   // The region (by country) sets colourways and building habits; it also picks yellow or white centre lines.
   const region = regionOf(country, [(cw + ce) / 2, (cs + cn) / 2]);
-  const bld = buildingBuilder(), types = {};
-  let count = 0;
-  for (const { f, poly, local } of pieces) {
-    if (count >= MAX_BUILDINGS) break;
-    const top = Number(f.properties.render_height) || 8;
-    const bottom = Number(f.properties.render_min_height) || 0;
-    if (top <= bottom) continue;
-    const ring = poly[0];
-    if (ring.length < 4 || !insideArea(ring[0], areaPolys)) continue;
-    const key = `${ring[0][0].toFixed(7)},${ring[0][1].toFixed(7)},${ring.length},${top}`;
-    if (seen.has(key)) continue;  // the same piece can be listed twice
-    seen.add(key);
-    const w = whole.get(f.group);
-    const [bx0, by0, bx1, by1] = ringBox(local[0]);
-    // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
-    // building's, so its pieces line up). Type, roof, facade and details from the generators.
-    const type = generateBuilding(bld, { poly: local, base: w.base, top, bottom, area: w.area, seed: w.seed, whole: w.pieces === 1,
-      landuse: useAt([(bx0 + bx1) / 2, (by0 + by1) / 2]), pois: poisIn(local[0]), colour: f.properties.colour, region });
-    if (type) { types[type] = (types[type] || 0) + 1; count++; }
-    if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
-  }
-  if (!bld.empty) scene.add(new THREE.Mesh(keep(bld.geometry()), keep(buildingMaterial())));
-  active.buildingTypes = types;   // handy for checking from the console
+  const biome = biomeOf(region.id, [(cw + ce) / 2, (cs + cn) / 2]);
+  const homeGroup = new THREE.Group();
+  scene.add(homeGroup);
+  const content = buildContent({ group: homeGroup, keep, project, ground, floorGeo, texBounds: [tx0, ty0, tx1, ty1], clip: floorMask.image,
+    cell, inside: (pt) => insideArea(pt, areaLocal), stencil: 1, region, biome,
+    seed: Math.floor(Math.abs(cw * 1e5 + cs * 3e5 + ce * 7e5 + cn * 11e5)), buildings, roads, water, green, landuse, pois });
+  const { footprints, lines, decks, roadLines, drivable, nature } = content;
+  active.buildingTypes = content.types;   // handy for checking from the console
   active.region = region.id;
-  window.scene3d = active;   // handy for checking from the console
-
+  active.biome = biome;
+  active.plants = nature.counts;
+  active.decks = decks;
+  window.scene3d = active;
+  const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
   // Address pins (postal-code level).
   if (addresses.length) {
     const pinGeo = keep(new THREE.CylinderGeometry(1.6, 0.4, 10, 8));
@@ -648,7 +728,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   }
 
   // Overview camera: drag to move, two fingers / right-drag to turn, pinch / scroll to zoom.
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, size * 20);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, Math.max(size * 20, 6000));   // far enough for streamed chunks
   const overviewPos = new THREE.Vector3(0, size * 0.55, size * 0.75);
   camera.position.copy(overviewPos);
   const controls = new MapControls(camera, canvas);
@@ -659,55 +739,16 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   controls.maxDistance = size * 3;
   controls.listenToKeyEvents(window);
 
-  // Infrastructure: roads, bridges, railways and water (local metres).
-  const lines = [];
-  for (const f of roads) {
-    const g = f.geometry, p = f.properties;
-    const parts = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
-    for (const line of parts) {
-      if (line.length > 1) lines.push({ pts: line.map((c) => project(c)), cls: p.class, props: p, bridge: p.brunnel === "bridge", layer: p.layer });
-    }
-  }
-  // Footprint grid, so street lights aren't put inside buildings.
-  const fpGrid = new Map();
-  footprints.forEach((r) => {
-    const [x0, y0, x1, y1] = ringBox(r);
-    for (let gx = Math.floor(x0 / 25); gx <= Math.floor(x1 / 25); gx++) for (let gy = Math.floor(y0 / 25); gy <= Math.floor(y1 / 25); gy++) {
-      const k = `${gx},${gy}`;
-      if (!fpGrid.has(k)) fpGrid.set(k, []);
-      fpGrid.get(k).push(r);
-    }
-  });
-  const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
-  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding,
-    inWater: (p) => waterPolys.some((poly) => { const b = poly.box ??= ringBox(poly[0]);
-      return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && insideRing(p, poly[0]) && !poly.slice(1).some((r) => insideRing(p, r)); }) });
-  scene.add(infra.group);
-  disposables.push(infra);
-  // Bridge pillars are obstacles when walking underneath.
-  for (const [x, y] of infra.pillars) footprints.push([[x - 0.7, y - 0.7], [x + 0.7, y - 0.7], [x + 0.7, y + 0.7], [x - 0.7, y + 0.7], [x - 0.7, y - 0.7]]);
-  // Trees and grass in the green areas; tree trunks are obstacles when walking.
-  const [aw, as, ae, an] = area.properties.bbox;
-  const nature = buildNature({
-    areas: green.map((f) => ({ kind: greenKind(f.properties),
-      polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
-    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2, way: l.way })),
-    water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground, biome: biomeOf(region.id, [(aw + ae) / 2, (as + an) / 2]),
-    seed: Math.floor(Math.abs(aw * 1e5 + as * 3e5 + ae * 7e5 + an * 11e5)) });
-  active.biome = biomeOf(region.id, [(aw + ae) / 2, (as + an) / 2]);
-  active.plants = nature.counts;
-  scene.add(nature.group);
-  disposables.push(nature);
-  for (const [x, y] of nature.trunks) footprints.push([[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3], [x - 0.3, y + 0.3], [x - 0.3, y - 0.3]]);
-  // Streets at ground level (not railways or footpaths), so walking can start on one.
-  const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
-  const decks = infra.decks;
-  active.decks = decks;      // handy for checking from the console
-  const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
-  // Roads a car can use (carriageways, bridges included), with their half widths.
-  const drivable = lines.filter((l) => !l.way.rail && !l.way.path && l.way.id !== "track").map((l) => ({ pts: l.pts, half: l.way.carriage / 2 }));
-  const walk = makeWalker({ scene, drivable, camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos,
+  // The walkable world: the area, and the map chunks streamed round you while you travel.
+  const world = makeWorld(elevation);
+  world.add("home", { contains: (p) => insideArea(p, areaLocal), heightAt: floorGrid.heightAt, rings: footprints, roads: drivable, decks });
+  const walk = makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal, roadLines, overviewPos,
     minimap, onChange, project, onCross });
+  const streamer = makeStreamer({ scene, world, project, style, base, region, biome, areaLocal, minimap, elevation,
+    onReady: () => walk.resettle() });
+  disposables.push(streamer);
+  active.world = world;
+  active.streamer = streamer;
   active.walk = walk;
   window.walker3d = walk;     // handy for checking from the console
   active.project = project;
@@ -728,10 +769,10 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
           const t = (y - o.y) / d.y;
           if (t < 0) break;
           p = [o.x + d.x * t, -(o.z + d.z * t)];
-          y = ground(p);
+          y = world.ground(p);
         }
       }
-      if (!p || !insideArea(p, areaLocal)) { hint("Drop it on the ground inside the area.", 3000); return; }
+      if (!p || !world.walkable(p)) { hint("Drop it on ground that's loaded.", 3000); return; }
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
       at = { x: p[0], y: p[1], yaw: Math.atan2(-dir.x, -dir.z) };
@@ -745,7 +786,9 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   disposables.push({ dispose: () => routeGroup.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }) });
   const [ax0, ay0, ax1, ay1] = [Math.min(...areaLocal.flat(2).map((p) => p[0])), Math.min(...areaLocal.flat(2).map((p) => p[1])),
     Math.max(...areaLocal.flat(2).map((p) => p[0])), Math.max(...areaLocal.flat(2).map((p) => p[1]))];
-  const nearArea = ([x, y]) => x > ax0 - 400 && x < ax1 + 400 && y > ay0 - 400 && y < ay1 + 400;
+  // While travelling, the band is drawn for the stretch round you (redrawn as you go on).
+  const nearArea = ([x, y]) => walk.on ? Math.hypot(x - walk.pos[0], y - walk.pos[1]) < 900
+    : x > ax0 - 400 && x < ax1 + 400 && y > ay0 - 400 && y < ay1 + 400;
   active.nav = {
     // Where you are (walking, riding or driving), else the middle of what the camera looks at.
     here() {
@@ -770,7 +813,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
       }
       const near = pts.filter(nearArea);
       if (near.length > 1) {
-        const geo = routeBand(near, walk.travel() === "drive" ? 1.6 : 1.1, (p) => ground(p) + 0.3);
+        const geo = routeBand(near, walk.travel() === "drive" ? 1.6 : 1.1, (p) => world.ground(p) + 0.3);
         const mat = overGround(new THREE.MeshBasicMaterial({ color: "#2f7de1", transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
         const band = new THREE.Mesh(geo, mat);
         band.renderOrder = 3;
@@ -778,7 +821,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
       }
       if (nearArea(destLocal)) {
         const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.15, 6, 10), new THREE.MeshLambertMaterial({ color: "#2f7de1" }));
-        pin.position.set(destLocal[0], ground(destLocal) + 3.4, -destLocal[1]);
+        pin.position.set(destLocal[0], world.ground(destLocal) + 3.4, -destLocal[1]);
         routeGroup.add(pin);
       }
     },
@@ -786,7 +829,8 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     skip(dest) {
       const p = project([dest.lon, dest.lat]);
       const state = { ...walk.state(), seamless: true };
-      if (insideArea(p, areaLocal)) {
+      // Travelling, the map loads round wherever you are: just go there (it settles once loaded).
+      if (insideArea(p, areaLocal) || walk.on) {
         walk.enter({ ...state, x: p[0], y: p[1] }, walk.travel());
         return true;
       }
@@ -819,11 +863,28 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   resize();
 
   const clock = new THREE.Clock();
-  let frame = 0, shown = false;
+  let frame = 0, shown = false, loadingSince = 0;
+  const fogNear = scene.fog.near, fogFar = scene.fog.far;
   const tick = () => {
     frame = requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 0.1);
     if (walk.on) { walk.update(dt); minimap.draw(walk.pos, walk.yaw()); } else controls.update();
+    // Travelling: stream map chunks round you; fog at the edge of what's loaded.
+    world.streaming = walk.on;
+    if (nbPlane) nbPlane.visible = !walk.on;
+    if (walk.on) {
+      streamer.update(walk.pos, clock.elapsedTime);
+      const r = streamer.radius();
+      scene.fog.near += (r * 0.55 - scene.fog.near) * Math.min(1, dt);
+      scene.fog.far += (r * 1.05 - scene.fog.far) * Math.min(1, dt);
+      if (!streamer.readyAt(walk.pos)) {
+        if (clock.elapsedTime - loadingSince > 1.5) hint("Loading the map round you…", 1500);
+      } else loadingSince = clock.elapsedTime;
+    } else {
+      scene.fog.near += (fogNear - scene.fog.near) * Math.min(1, dt);
+      scene.fog.far += (fogFar - scene.fog.far) * Math.min(1, dt);
+    }
+    streamer.tick(camera, clock.elapsedTime);
     nature.update(camera, clock.elapsedTime);        // wind, and which plants are drawn in full
     navTick(clock.elapsedTime);
     renderer.render(scene, camera);
@@ -843,75 +904,266 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   };
 }
 
+// ---------- map chunks streamed round you while walking, cycling or driving ----------
+// Instead of loading neighbourhood by neighbourhood, the ground round you is cut into square
+// chunks (CHUNK m) on a fixed grid, each with its own street-map floor, terrain, buildings,
+// roads, bridges and plants, built one at a time. Which chunks are wanted depends on where you
+// are, where you're heading and how fast: a point ahead (further at speed) is loaded first and
+// the radius grows with speed; chunks well behind you are cleared. The area you opened keeps its
+// own floor; chunks fill in round it.
+const CHUNK = 320, CHUNK_PX = 1024, MAX_CHUNKS = 56;
+function makeStreamer({ scene, world, project, style, base, region, biome, areaLocal, minimap, elevation, onReady }) {
+  const chunks = new Map();          // "i,j" -> { state: "loading" | "ready" | "empty" | "failed", ... }
+  const stencils = Array.from({ length: 250 }, (_, i) => i + 2);   // 1 is the area's floor
+  let map = null, box = null, busy = false, last = null;
+  const vel = [0, 0], lastPos = [0, 0];
+  let lastT = 0, primed = false;
+  const keyOf = (i, j) => `${i},${j}`;
+  const centre = (i, j) => [(i + 0.5) * CHUNK, (j + 0.5) * CHUNK];
+
+  // One offscreen map, reused for every chunk (moved, not rebuilt).
+  async function shot(w, s, e, n) {
+    if (!map) {
+      box = document.createElement("div");
+      box.style.cssText = `position:fixed;left:-${CHUNK_PX + 100}px;top:0;width:${CHUNK_PX}px;height:${CHUNK_PX}px;`;
+      document.body.append(box);
+      map = new maplibregl.Map({ container: box, style: floorStyleOf(style), bounds: [[w, s], [e, n]], fitBoundsOptions: { padding: 0 },
+        interactive: false, attributionControl: false, pixelRatio: 1, fadeDuration: 0, canvasContextAttributes: { preserveDrawingBuffer: true } });
+    } else map.fitBounds([[w, s], [e, n]], { padding: 0, animate: false });
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("map tiles took too long")), 30000);
+      map.once("idle", () => { clearTimeout(t); resolve(); });
+      map.triggerRepaint();
+    });
+    return snapshot(map, CHUNK_PX, CHUNK_PX);
+  }
+
+  async function load(i, j) {
+    const key = keyOf(i, j), x0 = i * CHUNK, y0 = j * CHUNK, x1 = x0 + CHUNK, y1 = y0 + CHUNK;
+    const inSquare = ([x, y]) => x >= x0 && x < x1 && y >= y0 && y < y1;
+    const inside = (p) => inSquare(p) && !insideArea(p, areaLocal);
+    // A chunk wholly inside the area has nothing to add.
+    let open = false;
+    for (let a = 0; a <= 4 && !open; a++) for (let b = 0; b <= 4 && !open; b++) open = !insideArea([x0 + a * CHUNK / 4, y0 + b * CHUNK / 4], areaLocal);
+    if (!open) { chunks.set(key, { state: "empty" }); return; }
+    const entry = { state: "loading" };
+    chunks.set(key, entry);
+    const [w, s] = project.inverse([x0, y0]), [e, n] = project.inverse([x1, y1]);
+    const m = 0.002;
+    const [data, terrain] = await Promise.all([shot(w, s, e, n), loadTerrain([w - m, s - m, e + m, n + m])]);
+    if (chunks.get(key) !== entry) return;                                      // dropped while loading
+    const disposables = [];
+    const keep = (x) => { disposables.push(x); return x; };
+    const elev = terrain.flat ? elevation : ([x, y]) => { const [lon, lat] = project.inverse([x, y]); return terrain.sample(lon, lat) - base; };
+    const [tx0, ty0] = project([data.bounds[0], data.bounds[1]]), [tx1, ty1] = project([data.bounds[2], data.bounds[3]]);
+    const cell = 5;
+    const floorGrid = groundGrid(tx0, ty0, tx1, ty1, cell, elev, 0);
+    const floorGeo = keep(floorGrid.geometry);
+    const ground = (p) => floorGrid.heightAt(p) ?? elev(p);
+    const square = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+    const mask = keep(maskTexture([[square], ...areaLocal], [tx0, ty0, tx1, ty1], 512, 512));   // the square, less the area
+    const texture = keep(new THREE.CanvasTexture(data.canvas));
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.mipmaps = mipChain(data.canvas);
+    texture.generateMipmaps = false;
+    const stencil = stencils.shift() ?? 2;
+    const group = new THREE.Group();
+    const floor = new THREE.Mesh(floorGeo, keep(new THREE.MeshLambertMaterial({ map: texture, color: new THREE.Color(1.25, 1.25, 1.25),
+      alphaMap: mask, alphaTest: 0.5, stencilWrite: true, stencilRef: stencil, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp })));
+    floor.renderOrder = 0;
+    group.add(floor);
+    const content = buildContent({ group, keep, project, ground, floorGeo, texBounds: [tx0, ty0, tx1, ty1], clip: mask.image, cell, inside, stencil,
+      region, biome, seed: (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) >>> 0, ...data });
+    scene.add(group);
+    world.add(key, { contains: inside, heightAt: floorGrid.heightAt, rings: content.footprints, roads: content.drivable, decks: content.decks });
+    minimap.addChunk(key, data.canvas, [tx0, ty0, tx1, ty1], content.footprints);
+    Object.assign(entry, { state: "ready", group, nature: content.nature, stencil,
+      dispose() {
+        scene.remove(group);
+        world.remove(key);
+        minimap.removeChunk(key);
+        disposables.forEach((d) => d.dispose());
+        stencils.push(stencil);
+      } });
+    onReady?.();
+  }
+
+  // Wanted chunks, best first: round a point ahead of you (further at speed), within a radius
+  // that grows with speed, plus the ones right round you.
+  function plan(pos, speed) {
+    const len = Math.hypot(vel[0], vel[1]) || 1;
+    const lead = Math.min(600, speed * 9);
+    const ahead = [pos[0] + vel[0] / len * lead, pos[1] + vel[1] / len * lead];
+    const radius = CHUNK * (1.4 + speed / 8);
+    const out = [];
+    const i0 = Math.floor((Math.min(pos[0], ahead[0]) - radius) / CHUNK), i1 = Math.floor((Math.max(pos[0], ahead[0]) + radius) / CHUNK);
+    const j0 = Math.floor((Math.min(pos[1], ahead[1]) - radius) / CHUNK), j1 = Math.floor((Math.max(pos[1], ahead[1]) + radius) / CHUNK);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const c = centre(i, j), dAhead = Math.hypot(c[0] - ahead[0], c[1] - ahead[1]), dHere = Math.hypot(c[0] - pos[0], c[1] - pos[1]);
+      if (dAhead > radius && dHere > CHUNK * 1.2) continue;
+      out.push({ i, j, score: Math.min(dAhead, dHere) + 0.35 * dHere });
+    }
+    return { wanted: out.sort((a, b) => a.score - b.score), ahead, radius };
+  }
+
+  return {
+    chunks,
+    // Called every frame while walking, riding or driving: track speed and heading, start the
+    // next wanted chunk if none is loading, and clear chunks left far behind.
+    update(pos, t) {
+      if (!primed) { lastPos[0] = pos[0]; lastPos[1] = pos[1]; lastT = t; primed = true; }
+      const dt = t - lastT;
+      if (dt > 0.25) {
+        const k = Math.min(1, dt / 1.5);
+        vel[0] += ((pos[0] - lastPos[0]) / dt - vel[0]) * k;
+        vel[1] += ((pos[1] - lastPos[1]) / dt - vel[1]) * k;
+        lastPos[0] = pos[0]; lastPos[1] = pos[1]; lastT = t;
+      }
+      const speed = Math.hypot(vel[0], vel[1]);
+      if (last && t - last < 0.5) return;
+      last = t;
+      const { wanted, ahead, radius } = plan(pos, speed);
+      if (!busy) {
+        const next = wanted.find((c) => !chunks.has(keyOf(c.i, c.j)) || (chunks.get(keyOf(c.i, c.j)).state === "failed" && t > chunks.get(keyOf(c.i, c.j)).retry));
+        if (next) {
+          busy = true;
+          load(next.i, next.j).catch((err) => {
+            console.warn("chunk:", err);
+            chunks.set(keyOf(next.i, next.j), { state: "failed", retry: t + 10 });
+          }).finally(() => { busy = false; });
+        }
+      }
+      // Clear chunks well outside both circles, and the furthest when there are too many.
+      const keepR = radius + CHUNK * 1.5;
+      const loaded = [...chunks.entries()].filter(([, c]) => c.state === "ready");
+      for (const [key, c] of loaded) {
+        const [i, j] = key.split(",").map(Number), m = centre(i, j);
+        const far = Math.min(Math.hypot(m[0] - pos[0], m[1] - pos[1]), Math.hypot(m[0] - ahead[0], m[1] - ahead[1]));
+        if (far > keepR || (loaded.length > MAX_CHUNKS && far > radius)) { c.dispose(); chunks.delete(key); }
+      }
+      for (const [key, c] of chunks) if (c.state === "empty" || c.state === "failed") {
+        const [i, j] = key.split(",").map(Number), m = centre(i, j);
+        if (Math.hypot(m[0] - pos[0], m[1] - pos[1]) > keepR * 2) chunks.delete(key);
+      }
+    },
+    // Is the ground under a point loaded (the area, or a ready chunk)?
+    readyAt(p) {
+      if (insideArea(p, areaLocal)) return true;
+      const c = chunks.get(keyOf(Math.floor(p[0] / CHUNK), Math.floor(p[1] / CHUNK)));
+      return c?.state === "ready" || c?.state === "empty";
+    },
+    radius: () => CHUNK * (1.4 + Math.hypot(vel[0], vel[1]) / 8),
+    tick(camera, t) { for (const c of chunks.values()) if (c.state === "ready") c.nature.update(camera, t); },
+    dispose() {
+      for (const c of chunks.values()) c.dispose?.();
+      chunks.clear();
+      map?.remove();
+      box?.remove();
+    },
+  };
+}
+
+// ---------- the walkable world: the area and the map chunks loaded round it ----------
+// Each part (the area, or a chunk) adds what walking needs: where it is (contains), its floor
+// heights, building and tree footprints, drivable roads and bridge decks. Parts come and go as
+// chunks load and unload; the walker asks the world, not any one part.
+function makeWorld(fallbackGround) {
+  const FC = 20, RC = 25;
+  const parts = new Map();                         // id -> { contains, heightAt, decks, cells }
+  const fGrid = new Map(), rGrid = new Map();     // cell -> [{ ring, id }] / [{ a, b, half, id }]
+  const put = (grid, key, item, cells) => { let a = grid.get(key); if (!a) grid.set(key, a = []); a.push(item); cells.push([grid, key]); };
+  const world = {
+    streaming: false,
+    add(id, { contains, heightAt = () => null, rings = [], roads = [], decks = [] }) {
+      world.remove(id);
+      const cells = [];
+      for (const ring of rings) {
+        const [x0, y0, x1, y1] = ringBox(ring), item = { ring, id };
+        for (let gx = Math.floor(x0 / FC); gx <= Math.floor(x1 / FC); gx++) for (let gy = Math.floor(y0 / FC); gy <= Math.floor(y1 / FC); gy++) put(fGrid, `${gx},${gy}`, item, cells);
+      }
+      const segs = [];
+      for (const r of roads) for (let i = 1; i < r.pts.length; i++) {
+        const s = { a: r.pts[i - 1], b: r.pts[i], half: r.half, id };
+        segs.push(s);
+        for (let gx = Math.floor((Math.min(s.a[0], s.b[0]) - s.half) / RC); gx <= Math.floor((Math.max(s.a[0], s.b[0]) + s.half) / RC); gx++) {
+          for (let gy = Math.floor((Math.min(s.a[1], s.b[1]) - s.half) / RC); gy <= Math.floor((Math.max(s.a[1], s.b[1]) + s.half) / RC); gy++) put(rGrid, `${gx},${gy}`, s, cells);
+        }
+      }
+      parts.set(id, { contains, heightAt, decks, segs, cells });
+    },
+    remove(id) {
+      const part = parts.get(id);
+      if (!part) return;
+      const touched = new Set();
+      for (const [grid, key] of part.cells) touched.add([grid, key]);
+      for (const [grid, key] of touched) {
+        const a = grid.get(key);
+        if (!a) continue;
+        const left = a.filter((it) => it.id !== id);
+        if (left.length) grid.set(key, left); else grid.delete(key);
+      }
+      parts.delete(id);
+    },
+    has: (id) => parts.has(id),
+    ringsNear([x, y], r = 0) {
+      const out = new Set();
+      for (let gx = Math.floor((x - r) / FC); gx <= Math.floor((x + r) / FC); gx++) {
+        for (let gy = Math.floor((y - r) / FC); gy <= Math.floor((y + r) / FC); gy++) for (const it of fGrid.get(`${gx},${gy}`) || []) out.add(it.ring);
+      }
+      return out;
+    },
+    segsNear: ([x, y]) => rGrid.get(`${Math.floor(x / RC)},${Math.floor(y / RC)}`) || [],
+    *allSegs() { for (const p of parts.values()) yield* p.segs; },
+    decks() { const out = []; for (const p of parts.values()) out.push(...p.decks); return out; },
+    // The part a point belongs to, if loaded.
+    partAt(p) { for (const part of parts.values()) if (part.contains(p)) return part; return null; },
+    walkable: (p) => !!world.partAt(p),
+    ground(p) {
+      const part = world.partAt(p), h = part?.heightAt(p);
+      return h ?? fallbackGround(p);
+    },
+  };
+  return world;
+}
+
 // ---------- first-person walking ----------
 // Desktop: click to look with the mouse, WASD / arrows to walk, Shift to run, Esc to stop.
 // Phone: left thumb walks (joystick), right thumb looks around.
 // You can't walk through buildings. The area's edge is a wall except where it is shared with a
 // neighbouring area: stepping across there walks you on into that area.
-function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos, minimap,
+function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal, roadLines, overviewPos, minimap,
   onChange, project, onCross }) {
-  // Grid index of building footprints for quick collision checks.
-  const CELL = 20, grid = new Map();
-  const cellKey = (cx, cy) => `${cx},${cy}`;
-  footprints.forEach((ring, i) => {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const [x, y] of ring) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
-    for (let cx = Math.floor(minX / CELL); cx <= Math.floor(maxX / CELL); cx++) {
-      for (let cy = Math.floor(minY / CELL); cy <= Math.floor(maxY / CELL); cy++) {
-        const k = cellKey(cx, cy);
-        if (!grid.has(k)) grid.set(k, []);
-        grid.get(k).push(i);
-      }
-    }
-  });
+  const ground = (p) => world.ground(p);
   // The walker has a body: it keeps BODY metres from every wall, so the camera (10 cm near plane)
   // never comes close enough to cut through a wall and show the inside of a building.
   let BODY = TRAVEL.walk.body;              // per way of travel (a car is wider)
   const inBuilding = (p) => {
-    const seen = new Set();
-    for (const dx of [-BODY, BODY]) for (const dy of [-BODY, BODY]) {
-      for (const i of grid.get(cellKey(Math.floor((p[0] + dx) / CELL), Math.floor((p[1] + dy) / CELL))) || []) {
-        if (seen.has(i)) continue;
-        seen.add(i);
-        if (insideRing(p, footprints[i]) || ringDist(p, footprints[i]) < BODY) return true;
-      }
-    }
+    for (const ring of world.ringsNear(p, BODY)) if (insideRing(p, ring) || ringDist(p, ring) < BODY) return true;
     return false;
   };
-  const free = (p) => insideArea(p, areaLocal) && !inBuilding(p);                 // in this area
-  // Drivable road segments, for keeping a car on the road and finding a road to start on.
-  const RCELL = 25, roadGrid = new Map(), roadSegs = [];
-  for (const r of drivable) for (let i = 1; i < r.pts.length; i++) {
-    const s = { a: r.pts[i - 1], b: r.pts[i], half: r.half }, k = roadSegs.push(s) - 1;
-    for (let gx = Math.floor((Math.min(s.a[0], s.b[0]) - s.half) / RCELL); gx <= Math.floor((Math.max(s.a[0], s.b[0]) + s.half) / RCELL); gx++) {
-      for (let gy = Math.floor((Math.min(s.a[1], s.b[1]) - s.half) / RCELL); gy <= Math.floor((Math.max(s.a[1], s.b[1]) + s.half) / RCELL); gy++) {
-        const key = `${gx},${gy}`;
-        if (!roadGrid.has(key)) roadGrid.set(key, []);
-        roadGrid.get(key).push(k);
-      }
-    }
-  }
+  const free = (p) => world.walkable(p) && !inBuilding(p);                 // on loaded ground, clear of walls
   const segNear = ({ a, b }, [x, y]) => {
     const vx = b[0] - a[0], vy = b[1] - a[1], l2 = vx * vx + vy * vy || 1;
     const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / l2));
     return { p: [a[0] + t * vx, a[1] + t * vy], d: Math.hypot(a[0] + t * vx - x, a[1] + t * vy - y), dir: [vx, vy] };
   };
   // The car's middle stays far enough in that its body (about 1.8 m wide) is on the carriageway.
-  const onDrivable = (p) => (roadGrid.get(`${Math.floor(p[0] / RCELL)},${Math.floor(p[1] / RCELL)}`) || [])
-    .some((k) => segNear(roadSegs[k], p).d < Math.max(1.1, roadSegs[k].half - 0.75));
+  const onDrivable = (p) => world.segsNear(p).some((s) => segNear(s, p).d < Math.max(1.1, s.half - 0.75));
   // The nearest point on a drivable road within `max` m, heading the way closest to `yaw0`.
   function nearestRoad(p, max, yaw0) {
     let best = null;
-    for (const s of roadSegs) {
+    let seg = null;
+    for (const s of world.allSegs()) {
+      if (Math.abs(s.a[0] - p[0]) > max + 200 || Math.abs(s.a[1] - p[1]) > max + 200) continue;
       const n = segNear(s, p);
-      if (n.d < max && (!best || n.d < best.d)) best = n;
+      if (n.d < max && (!best || n.d < best.d)) { best = n; seg = s; }
     }
     if (!best) return null;
     let yaw1 = Math.atan2(-best.dir[0], best.dir[1]);
     const diff = Math.atan2(Math.sin(yaw1 - yaw0), Math.cos(yaw1 - yaw0));
     if (Math.abs(diff) > Math.PI / 2) yaw1 += Math.PI;                         // drive the way you were facing
     // Keep to the right-hand lane when the road is wide enough.
-    const s = roadSegs.find((x) => segNear(x, best.p).d < 0.01) || { half: 3 };
+    const s = seg || { half: 3 };
     const off = s.half > 3 ? Math.min(s.half / 2, 3) : 0;
     const right = [Math.cos(yaw1), Math.sin(yaw1)];
     return { p: [best.p[0] + right[0] * off, best.p[1] + right[1] * off], yaw: yaw1 };
@@ -923,10 +1175,10 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
   const STEP = 0.7;
   let h = 0;
   function surface(p) {
-    if (!insideArea(p, areaLocal) && !neighbourAt(p)) return null;
+    if (!world.walkable(p) && (world.streaming || !neighbourAt(p))) return null;
     let best = null;
     const g = ground(p);
-    for (const c of [g, ...deckHeightsAt(decks, p)]) {
+    for (const c of [g, ...deckHeightsAt(world.decks(), p)]) {
       if (Math.abs(c - h) <= STEP && (best === null || c > best)) best = c;   // step up onto the highest in reach
     }
     if (best === null || (best - g < 2.5 && inBuilding(p))) return null;
@@ -980,7 +1232,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
   }
 
   let yaw = 0, pitch = 0;
-  let travel = "walk", speedNow = 0, lookYaw = 0;
+  let travel = "walk", speedNow = 0, lookYaw = 0, settling = false;
   // Bike and car (third person): speed along the heading (m/s), front-wheel angle, distance run
   // (turns the wheels), lean or roll and pitch of the body, and the camera orbit round them.
   let steerNow = 0, distRun = 0, leanNow = 0, pitchNow = 0, accelNow = 0;
@@ -996,6 +1248,22 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
     yaw: () => yaw,
     travel: () => travel,
     speed: () => speedNow,
+    settling: () => settling,
+    // The map under you has just loaded: move off any wall onto open ground (the car onto a road).
+    resettle() {
+      if (!w.on || !settling || !world.walkable(pos)) return;
+      settling = false;
+      if (travel === "drive") {
+        const r = nearestRoad(pos, 200, yaw);
+        if (r) { pos[0] = r.p[0]; pos[1] = r.p[1]; yaw = r.yaw; }
+      } else {
+        const q = nearestFree(pos);
+        if (q) { pos[0] = q[0]; pos[1] = q[1]; }
+      }
+      h = ground(pos);
+      snapCam = true;
+      place();
+    },
     // Settings changed: field of view and minimap now; speeds and the rest apply as you go.
     retune() {
       if (!w.on) return;
@@ -1013,7 +1281,10 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       BODY = TRAVEL[mode].body;
       let p = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? [at.x, at.y] : null;
       let startYaw = at?.yaw ?? null;
-      if (mode === "drive") {
+      // A spot whose map isn't loaded yet: stand there and settle (onto a road for the car)
+      // once its chunk has loaded.
+      settling = !!(p && !world.walkable(p) && !insideArea(p, areaLocal));
+      if (settling) { /* keep p as it is */ } else if (mode === "drive") {
         const from = p || spawn().p;
         const r = nearestRoad(from, p ? 60 : 400, startYaw ?? yaw);
         if (!r) { BODY = TRAVEL[travel].body; hint("There's no road here to drive on. Drop the car on a street.", 4000); return false; }
@@ -1135,8 +1406,8 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
         moved = true;
       }
       if (moved) {
-        if (insideArea(pos, areaLocal)) { lastInside[0] = pos[0]; lastInside[1] = pos[1]; }
-        else {
+        if (world.walkable(pos)) { lastInside[0] = pos[0]; lastInside[1] = pos[1]; }
+        else if (!world.streaming) {
           const n = neighbourAt(pos);
           if (n) {
             frozen = true;
@@ -1201,7 +1472,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
     const fx = -Math.sin(yaw), fy = Math.cos(yaw);
     // Where it may be: a car on drivable roads (and clear of walls ahead), a bike anywhere open.
     const ok = (p) => {
-      if (car && !onDrivable(p) && !neighbourAt(p)) return null;
+      if (car && !onDrivable(p) && (world.streaming || !neighbourAt(p))) return null;
       if (car && inBuilding([p[0] + fx * 1.6 * Math.sign(speedNow || 1), p[1] + fy * 1.6 * Math.sign(speedNow || 1)])) return null;
       return surface(p);
     };
@@ -1213,8 +1484,8 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
     const slides = [];
     if (car) {
       let best = null;
-      for (const k of roadGrid.get(`${Math.floor(pos[0] / RCELL)},${Math.floor(pos[1] / RCELL)}`) || []) {
-        const n = segNear(roadSegs[k], pos);
+      for (const sg of world.segsNear(pos)) {
+        const n = segNear(sg, pos);
         if (!best || n.d < best.d) best = n;
       }
       if (best) {
@@ -1242,7 +1513,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
 
   // ---- the camera: first person when walking; behind the bike or car otherwise ----
   const camTarget = new THREE.Vector3(), camWant = new THREE.Vector3();
-  const insideFootprint = (p) => (grid.get(cellKey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL))) || []).some((i) => insideRing(p, footprints[i]));
+  const insideFootprint = (p) => [...world.ringsNear(p)].some((ring) => insideRing(p, ring));
   function place() {
     if (travel === "walk") {
       camera.position.set(pos[0], TRAVEL[travel].eye + h, -pos[1]);
@@ -1394,6 +1665,8 @@ function navTick(t) {
   if (!nav.route) return;
   const h = active.nav.here();
   const p = progress(nav.route, [h.lon, h.lat], nav.along);
+  // The band on the ground covers the stretch round you: redraw it as you go on.
+  if (!nav.bandAt || Math.hypot(h.x - nav.bandAt[0], h.y - nav.bandAt[1]) > 300) { nav.bandAt = [h.x, h.y]; active.nav.show(nav.route, nav.dest); }
   nav.along = p.along;
   nav.p = p;
   const now = performance.now() / 1000;
@@ -1567,6 +1840,7 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
 
   let size = 0, dpr = 1, last = "";
   let routePath = null, dest = null;     // navigation: the route (local metres) and destination
+  const chunkMaps = new Map();           // streamed chunks: their map pictures and buildings
   function layout() {
     dpr = Math.min(devicePixelRatio || 1, 2);
     const s = Math.round((canvas.clientWidth || 170) * dpr);
@@ -1575,6 +1849,13 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
 
   return {
     show() { canvas.hidden = false; layout(); last = ""; },
+    addChunk(id, image, [x0, y0, x1, y1], rings) {
+      const bld = new Path2D();
+      for (const ring of rings) ringTo(bld, ring);
+      chunkMaps.set(id, { image, box: [x0, y0, x1, y1], bld });
+      last = "";
+    },
+    removeChunk(id) { chunkMaps.delete(id); last = ""; },
     setRoute(pts, to) {
       routePath = null;
       if (pts?.length > 1) {
@@ -1615,6 +1896,13 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
       ctx.translate(-pos[0], pos[1]);
       ctx.fillStyle = "#d3ccbf";
       ctx.fill(nbPath, "evenodd");
+      // Streamed chunks round the area (the area's own map goes on top).
+      for (const { image, box: [cx0, cy0, cx1, cy1], bld } of chunkMaps.values()) {
+        if (Math.max(Math.abs((cx0 + cx1) / 2 - pos[0]), Math.abs((cy0 + cy1) / 2 - pos[1])) > MINI_RADIUS * 1.6 + (cx1 - cx0)) continue;
+        ctx.drawImage(image, cx0, -cy1, cx1 - cx0, cy1 - cy0);
+        ctx.fillStyle = "#a99c88";
+        ctx.fill(bld);
+      }
       ctx.strokeStyle = "#8a8274";
       ctx.lineWidth = (1 * dpr) / k;
       ctx.stroke(nbPath);

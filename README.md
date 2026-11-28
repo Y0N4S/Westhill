@@ -9,7 +9,7 @@ Country, region and city choices are drawn purely from the extracted shapes. Onc
 Outside Canada, a city's neighbourhoods are loaded live from OpenStreetMap when the city opens.
 
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
-(cut to the area's shape) and its buildings stand at their mapped heights, with address pins at postal-code level.
+(cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, with address pins at postal-code level.
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
 **Walk** switches to first person at eye height (1.7 m), starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
@@ -98,6 +98,9 @@ Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright
 [Open Database License](https://opendatacommons.org/licenses/odbl/). The shapes in `viewer/shapes/` and
 `viewer/data/` are derived from it and fall under the same license. World shapes are from
 [Overture Maps Foundation](https://overturemaps.org) releases (divisions theme; OpenStreetMap-derived, ODbL).
+Ground elevation in 3D: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (Terrarium format), made
+from SRTM, GMTED2010, ETOPO1, USGS 3DEP and other public sources; see their
+[attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
 Libraries: [MapLibre GL JS](https://maplibre.org/) (BSD-3), [PMTiles](https://github.com/protomaps/PMTiles) (BSD-3),
 [Three.js](https://threejs.org/) (MIT), [Supabase JS](https://github.com/supabase/supabase-js) (MIT).
 Fonts: Noto Sans glyphs from [OpenMapTiles fonts](https://github.com/openmaptiles/fonts) (OFL).

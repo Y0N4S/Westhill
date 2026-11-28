@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
 import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
 import { buildInfrastructure, deckHeightsAt, ROAD_CLASSES } from "./infra3d.js";
+import { loadTerrain } from "./terrain.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -61,12 +62,16 @@ export async function open3D({ area, title, style, addresses = [], neighbours = 
   loadToken = token;
 
   try {
-    const { canvas: mapImage, bounds, buildings, roads, water } = await renderArea(area, style);
+    // The area's map and the real ground elevation around it (half the area's size beyond each side,
+    // for the neighbouring ground), loaded together.
+    const [w, s, e, n] = area.properties.bbox, mx = (e - w) / 2, my = (n - s) / 2;
+    const [{ canvas: mapImage, bounds, buildings, roads, water }, terrain] = await Promise.all([
+      renderArea(area, style), loadTerrain([w - mx, s - my, e + mx, n + my])]);
     if (loadToken !== token || !active) return;               // closed or replaced while loading
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, water, addresses, neighbours, onChange, onCross });
+    buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, addresses, neighbours, onChange, onCross });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
     if (resume?.mode === "walk") {
@@ -197,6 +202,76 @@ async function renderArea(area, style) {
   }
 }
 
+// A grid of the ground over a local box (x0..x1, y0..y1), `cell` metres apart, raised by `lift`,
+// with texture coordinates spanning the box (matching the street-map image over the same box).
+function groundGrid(x0, y0, x1, y1, cell, ground, lift) {
+  const nx = Math.min(400, Math.max(2, Math.ceil((x1 - x0) / cell))), ny = Math.min(400, Math.max(2, Math.ceil((y1 - y0) / cell)));
+  const pos = new Float32Array((nx + 1) * (ny + 1) * 3), uv = new Float32Array((nx + 1) * (ny + 1) * 2), idx = [];
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+    const k = j * (nx + 1) + i, x = x0 + (x1 - x0) * i / nx, y = y0 + (y1 - y0) * j / ny;
+    pos.set([x, ground([x, y]) + lift, -y], k * 3);
+    uv.set([i / nx, j / ny], k * 2);
+    if (i < nx && j < ny) idx.push(k, k + 1, k + nx + 1, k + 1, k + nx + 2, k + nx + 1);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// White where the polygons are, over a local box: used to cut a ground grid to their shape.
+function maskTexture(polys, [x0, y0, x1, y1], width, height) {
+  const c = document.createElement("canvas");
+  c.width = width;
+  c.height = height;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000";
+  g.fillRect(0, 0, width, height);
+  g.fillStyle = "#fff";
+  const path = new Path2D();
+  for (const poly of polys) for (const ring of poly) {
+    ring.forEach(([x, y], i) => {
+      const px = ((x - x0) / (x1 - x0)) * width, py = ((y1 - y) / (y1 - y0)) * height;
+      if (i) path.lineTo(px, py); else path.moveTo(px, py);
+    });
+    path.closePath();
+  }
+  g.fill(path, "evenodd");
+  const t = new THREE.CanvasTexture(c);
+  t.generateMipmaps = false;
+  t.minFilter = THREE.LinearFilter;
+  return t;
+}
+
+// A ring with a point at least every `step` metres.
+function resampleRing(ring, step) {
+  const out = [];
+  for (let i = 1; i < ring.length; i++) {
+    const [ax, ay] = ring[i - 1], [bx, by] = ring[i];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+    for (let k = 0; k < n; k++) out.push([ax + (bx - ax) * k / n, ay + (by - ay) * k / n]);
+  }
+  out.push(out[0]);
+  return out;
+}
+
+// Vertical walls along rings, from the ground down to `bottom`.
+function skirt(rings, ground, bottom) {
+  const pos = [];
+  for (const ring of rings) {
+    for (let i = 1; i < ring.length; i++) {
+      const [ax, ay] = ring[i - 1], [bx, by] = ring[i], ha = ground([ax, ay]) - 0.05, hb = ground([bx, by]) - 0.05;
+      pos.push(ax, ha, -ay, bx, hb, -by, ax, bottom, -ay, ax, bottom, -ay, bx, hb, -by, bx, bottom, -by);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
 // Each level half the size of the one before, down to 1×1.
 function mipChain(image) {
   const levels = [image];
@@ -225,8 +300,12 @@ function shapeFrom(localPolygon) {
   return shape;
 }
 
-function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses, neighbours, onChange, onCross }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, addresses, neighbours, onChange, onCross }) {
   const project = makeProjection(area);
+  // Ground height (m) at a local point, relative to the ground at the middle of the area.
+  const [cw, cs, ce, cn] = area.properties.bbox;
+  const base = terrain.sample((cw + ce) / 2, (cs + cn) / 2);
+  const ground = ([x, y]) => { const [lon, lat] = project.inverse([x, y]); return terrain.sample(lon, lat) - base; };
   const areaPolys = polygonsOf(area.geometry);
   const areaLocal = areaPolys.map((p) => p.map((ring) => toLocalRing(ring, project)));
   const nbLocal = neighbours.map((nb) => ({ nb,
@@ -260,35 +339,35 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses
   texture.mipmaps = mipChain(mapImage);
   texture.generateMipmaps = false;
   texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const shapes = areaLocal.map(shapeFrom);
-  const floorGeo = keep(new THREE.ShapeGeometry(shapes));
   const [tx0, ty0] = project([bounds[0], bounds[1]]);
   const [tx1, ty1] = project([bounds[2], bounds[3]]);
-  const pos = floorGeo.attributes.position, uv = floorGeo.attributes.uv;
-  for (let i = 0; i < pos.count; i++) {
-    uv.setXY(i, (pos.getX(i) - tx0) / (tx1 - tx0), (pos.getY(i) - ty0) / (ty1 - ty0));
-  }
-  floorGeo.rotateX(-Math.PI / 2);
+  // Floor: a mesh shaped by the real ground, with the street map draped over it, cut to the
+  // area's shape by a mask. Lit, so slopes facing the sun are brighter (the colour is raised so
+  // flat ground looks as bright as the map).
+  const cell = Math.min(40, Math.max(3, size / 250));
+  const floorGeo = keep(groundGrid(tx0, ty0, tx1, ty1, cell, ground, 0));
+  const floorMask = keep(maskTexture(areaLocal, [tx0, ty0, tx1, ty1], mapImage.width, mapImage.height));
   // The floor also marks its pixels (stencil 1), so ground-level roads and water draw only on it.
-  const floor = new THREE.Mesh(floorGeo, keep(new THREE.MeshBasicMaterial({ map: texture,
+  const floor = new THREE.Mesh(floorGeo, keep(new THREE.MeshLambertMaterial({ map: texture, color: new THREE.Color(1.25, 1.25, 1.25),
+    alphaMap: floorMask, alphaTest: 0.5,
     stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp })));
   floor.renderOrder = 0;
   scene.add(floor);
 
-  // Slab under the floor, so the area reads as a solid tile. Its top sits clearly below the floor.
+  // Edge of the area: a skirt from the ground down below the lowest point, so it reads as a solid tile.
   const depth = Math.max(4, size * 0.02);
-  const slabGeo = keep(new THREE.ExtrudeGeometry(shapes, { depth, bevelEnabled: false }));
-  slabGeo.rotateX(-Math.PI / 2);
-  slabGeo.translate(0, -depth - 0.3, 0);
-  scene.add(new THREE.Mesh(slabGeo, keep(new THREE.MeshLambertMaterial({ color: "#cdc3b4" }))));
+  const edge = areaLocal.flatMap((poly) => poly.map((ring) => resampleRing(ring, cell)));
+  const bottom = Math.min(...edge.flat().map(ground)) - depth;
+  scene.add(new THREE.Mesh(keep(skirt(edge, ground, bottom)),
+    keep(new THREE.MeshLambertMaterial({ color: "#cdc3b4", side: THREE.DoubleSide }))));
 
   // Neighbouring areas as plain ground, so it's clear where you can walk on to (their map loads
   // when you step onto them). Kept a little lower, so the area's own floor always wins at the edge.
   if (nbLocal.length) {
-    const nbGeo = keep(new THREE.ShapeGeometry(nbLocal.flatMap((n) => n.polys.map(shapeFrom))));
-    nbGeo.rotateX(-Math.PI / 2);
-    nbGeo.translate(0, -0.08, 0);
-    scene.add(new THREE.Mesh(nbGeo, keep(new THREE.MeshBasicMaterial({ color: "#d3ccbf" }))));
+    const ex = [x0 - (x1 - x0) / 2, y0 - (y1 - y0) / 2, x1 + (x1 - x0) / 2, y1 + (y1 - y0) / 2];
+    const nbGeo = keep(groundGrid(...ex, cell * 2, ground, -0.15));
+    const nbMask = keep(maskTexture(nbLocal.flatMap((n) => n.polys), ex, 1024, 1024));
+    scene.add(new THREE.Mesh(nbGeo, keep(new THREE.MeshLambertMaterial({ color: "#d3ccbf", alphaMap: nbMask, alphaTest: 0.5 }))));
   }
 
   // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
@@ -307,7 +386,8 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses
       const local = poly.map((r) => toLocalRing(r, project));
       const g = new THREE.ExtrudeGeometry(shapeFrom(local), { depth: top - bottom, bevelEnabled: false });
       g.rotateX(-Math.PI / 2);
-      g.translate(0, bottom + 0.02, 0);
+      // Stand on the ground: the building's lowest corner, so no side floats on a slope.
+      g.translate(0, Math.min(...local[0].map(ground)) + bottom + 0.02, 0);
       parts.push(g);
       if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
     }
@@ -326,7 +406,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses
     const mtx = new THREE.Matrix4();
     addresses.forEach(([lon, lat], i) => {
       const [x, y] = project([lon, lat]);
-      pins.setMatrixAt(i, mtx.makeTranslation(x, 0, -y));
+      pins.setMatrixAt(i, mtx.makeTranslation(x, ground([x, y]), -y));
     });
     scene.add(pins);
   }
@@ -355,7 +435,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses
   const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
     .map((poly) => poly.map((ring) => ring.slice(0, -1).map((c) => project(c))).filter((r) => r.length >= 3))
     .filter((poly) => poly.length);
-  const infra = buildInfrastructure({ lines, water: waterPolys, inside: (pt) => insideArea(pt, areaLocal) });
+  const infra = buildInfrastructure({ lines, water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground });
   scene.add(infra.group);
   disposables.push(infra);
   // Bridge pillars are obstacles when walking underneath.
@@ -364,7 +444,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses
   const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
   const decks = infra.decks;
   const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
-  const walk = makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, overviewPos,
+  const walk = makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos,
     minimap, onChange, project, onCross });
   active.walk = walk;
   active.project = project;
@@ -414,7 +494,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses
 // Phone: left thumb walks (joystick), right thumb looks around.
 // You can't walk through buildings. The area's edge is a wall except where it is shared with a
 // neighbouring area: stepping across there walks you on into that area.
-function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, overviewPos, minimap,
+function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos, minimap,
   onChange, project, onCross }) {
   // Grid index of building footprints for quick collision checks.
   const CELL = 20, grid = new Map();
@@ -442,10 +522,11 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
   function surface(p) {
     if (!insideArea(p, areaLocal) && !neighbourAt(p)) return null;
     let best = null;
-    for (const c of [0, ...deckHeightsAt(decks, p)]) {
+    const g = ground(p);
+    for (const c of [g, ...deckHeightsAt(decks, p)]) {
       if (Math.abs(c - h) <= STEP && (best === null || c > best)) best = c;   // step up onto the highest in reach
     }
-    if (best === null || (best < 2.5 && inBuilding(p))) return null;
+    if (best === null || (best - g < 2.5 && inBuilding(p))) return null;
     return best;
   }
   function nearestFree(p) {
@@ -521,7 +602,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
       camera.fov = 70;
       camera.updateProjectionMatrix();
       w.on = true;
-      h = 0;
+      h = ground(pos);
       frozen = false;
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();

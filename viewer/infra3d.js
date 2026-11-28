@@ -25,8 +25,9 @@ const RAMP = 40;         // length over which a bridge comes down to the ground 
 const DECK_THICK = 0.8, RAIL_H = 1.0, PILLAR_EVERY = 30;
 
 // lines: [{ pts: [[x,y],...] local metres, cls, bridge, layer }]
-// inside(p): whether a local point is in the area.  Returns { group, decks, pillars, dispose }.
-export function buildInfrastructure({ lines, water, inside }) {
+// inside(p): whether a local point is in the area. ground([x, y]): ground height there (m).
+// Returns { group, decks, pillars, dispose }; deck heights are absolute (same scale as ground).
+export function buildInfrastructure({ lines, water, inside, ground = () => 0 }) {
   const group = new THREE.Group();
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
@@ -44,7 +45,8 @@ export function buildInfrastructure({ lines, water, inside }) {
     });
     const g = keep(new THREE.ShapeGeometry(shapes));
     g.rotateX(-Math.PI / 2);
-    g.translate(0, 0.03, 0);
+    const wp = g.attributes.position;   // water lies on the ground at each of its points
+    for (let i = 0; i < wp.count; i++) wp.setY(i, ground([wp.getX(i), -wp.getZ(i)]) + 0.05);
     const m = keep(onFloor(new THREE.MeshPhongMaterial({ color: "#4f86b0", specular: "#cfe3f5", shininess: 90 })));
     const mesh = new THREE.Mesh(g, m);
     mesh.renderOrder = 1;
@@ -54,16 +56,17 @@ export function buildInfrastructure({ lines, water, inside }) {
   // ---- ground roads and rails ----
   const byColor = new Map();   // colour -> geometries (merged per colour)
   const add = (color, geo) => { if (!byColor.has(color)) byColor.set(color, []); byColor.get(color).push(geo); };
-  const ground = lines.filter((l) => !l.bridge);
-  for (const l of ground) {
+  // Lines are cut into short pieces so they follow the ground's ups and downs.
+  for (const l of lines.filter((l) => !l.bridge)) {
+    const pts = resample(l.pts, 6), gh = pts.map(ground);
     if (l.cls === "rail" || l.cls === "transit") {
-      add(RAIL.color, ribbon(l.pts, RAIL.w, () => RAIL.lift));
-      for (const side of [-1, 1]) add("#3d3f44", ribbon(offset(l.pts, side * RAIL.gauge / 2), 0.12, () => RAIL.lift + 0.12));
+      add(RAIL.color, ribbon(pts, RAIL.w, (i) => gh[i] + RAIL.lift));
+      for (const side of [-1, 1]) add("#3d3f44", ribbon(offset(pts, side * RAIL.gauge / 2), 0.12, (i) => gh[i] + RAIL.lift + 0.12));
       continue;
     }
     const r = ROADS[l.cls] || ROADS.minor;
-    add(r.color, ribbon(l.pts, r.w, () => r.lift));
-    if (r.centre) add("#f1efe9", dashes(l.pts, 0.16, () => r.lift + 0.015));
+    add(r.color, ribbon(pts, r.w, (i) => gh[i] + r.lift));
+    if (r.centre) add("#f1efe9", dashes(pts, 0.16, (i) => gh[i] + r.lift + 0.015));
   }
   for (const [color, geos] of byColor) {
     const merged = keep(mergeGeometries(geos.filter(Boolean).map(plain), false));
@@ -75,7 +78,7 @@ export function buildInfrastructure({ lines, water, inside }) {
   }
 
   // ---- bridges ----
-  const decks = buildDecks(lines.filter((l) => l.bridge), inside);
+  const decks = buildDecks(lines.filter((l) => l.bridge), inside, ground);
   const deckGeos = [], railGeos = [], lineGeos = [], pillars = [];
   for (const d of decks) {
     const r = d.cls === "rail" || d.cls === "transit" ? RAIL : ROADS[d.cls] || ROADS.minor;
@@ -87,10 +90,10 @@ export function buildInfrastructure({ lines, water, inside }) {
     if (r.centre) lineGeos.push(dashes(d.pts, 0.16, (i) => d.h[i] + 0.05));
     // Pillars where the deck is high enough to need them.
     for (let s = Math.ceil(d.from / PILLAR_EVERY) * PILLAR_EVERY + PILLAR_EVERY / 2; s < d.to; s += PILLAR_EVERY) {
-      const { p, hh } = d.at(s);
-      if (hh < 2.5) continue;
-      const box = new THREE.BoxGeometry(1.2, hh - DECK_THICK, 1.2);
-      box.translate(p[0], (hh - DECK_THICK) / 2, -p[1]);
+      const { p, hh } = d.at(s), g0 = ground(p);
+      if (hh - g0 < 2.5) continue;
+      const box = new THREE.BoxGeometry(1.2, hh - DECK_THICK - g0, 1.2);
+      box.translate(p[0], g0 + (hh - DECK_THICK - g0) / 2, -p[1]);
       deckGeos.push(box);
       pillars.push(p);
     }
@@ -114,7 +117,7 @@ export function buildInfrastructure({ lines, water, inside }) {
 // where OSM splits it, and sometimes the same stretch twice. Pieces of one bridge are grouped, its
 // real ends found, and its height at any point depends only on the distance to the nearest real
 // end, so every piece agrees on the height everywhere.
-function buildDecks(bridges, inside) {
+function buildDecks(bridges, inside, ground) {
   const pieces = bridges.map((b) => ({ ...b, pts: resample(b.pts, 8), H: DECK * Math.max(1, Number(b.layer) || 1) }))
     .filter((b) => b.pts.length > 1);
   const NEAR = 3;
@@ -150,7 +153,16 @@ function buildDecks(bridges, inside) {
     const real = mates.flatMap((m) => ends(m).filter((e) => isRealEnd(e, m, mates)));
     const span = real.length > 1 ? Math.max(...real.flatMap((a) => real.map((c) => dist(a, c)))) : RAMP * 3;
     const R = Math.min(RAMP, span / 2.2), H = b.H;
-    heightFn.set(r, (p) => H * Math.min(1, real.length ? Math.min(...real.map((e) => dist(p, e))) / R : 1));
+    // The deck is at least its clearance above the ground under it (coming down to the ground at
+    // the real ends), and where the bridge has two ends, at least the straight line between the
+    // ground at its ends, so it spans a valley instead of dipping into it.
+    const lift = (p) => H * Math.min(1, real.length ? Math.min(...real.map((e) => dist(p, e))) / R : 1);
+    let line = () => -Infinity;
+    if (real.length === 2) {
+      const [a, c] = real, ga = ground(a), gc = ground(c), vx = c[0] - a[0], vy = c[1] - a[1], l2 = vx * vx + vy * vy || 1;
+      line = (p) => ga + (gc - ga) * Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / l2));
+    }
+    heightFn.set(r, (p) => Math.max(line(p), ground(p) + lift(p)));
   }
 
   const out = [];
@@ -307,7 +319,7 @@ function slab(pts, width, hAt) {
   const v = ([x, y], h) => [x, h, -y];
   const quad = (a, b, c, d) => pos.push(...a, ...b, ...c, ...c, ...b, ...d);
   for (let i = 1; i < pts.length; i++) {
-    const t0 = hAt(i - 1), t1 = hAt(i), b0 = Math.max(0, t0 - DECK_THICK), b1 = Math.max(0, t1 - DECK_THICK);
+    const t0 = hAt(i - 1), t1 = hAt(i), b0 = t0 - DECK_THICK, b1 = t1 - DECK_THICK;
     quad(v(L[i - 1], t0), v(Rr[i - 1], t0), v(L[i], t1), v(Rr[i], t1));         // top
     quad(v(Rr[i - 1], b0), v(L[i - 1], b0), v(Rr[i], b1), v(L[i], b1));         // underside
     quad(v(L[i - 1], b0), v(L[i - 1], t0), v(L[i], b1), v(L[i], t1));           // sides

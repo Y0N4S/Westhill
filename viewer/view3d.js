@@ -5,11 +5,10 @@
 // Two ways to look around: an overview (drag / turn / zoom) and a first-person walk.
 import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
-import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind } from "./nature3d.js";
-import { buildingMaterial, detailBuilding, ringArea } from "./buildings3d.js";
+import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -68,13 +67,13 @@ export async function open3D({ area, title, style, addresses = [], neighbours = 
     // The area's map and the real ground elevation around it (half the area's size beyond each side,
     // for the neighbouring ground), loaded together.
     const [w, s, e, n] = area.properties.bbox, mx = (e - w) / 2, my = (n - s) / 2;
-    const [{ canvas: mapImage, bounds, buildings, roads, water, green }, terrain] = await Promise.all([
+    const [{ canvas: mapImage, bounds, buildings, roads, water, green, landuse, pois }, terrain] = await Promise.all([
       renderArea(area, style), loadTerrain([w - mx, s - my, e + mx, n + my])]);
     if (loadToken !== token || !active) return;               // closed or replaced while loading
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, water, green, terrain, addresses, neighbours, onChange, onCross });
+    buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
     if (resume?.mode === "walk") {
@@ -160,6 +159,11 @@ function makeProjection(area) {
 
 const polygonsOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []);
 
+function ringBox(ring) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of ring) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  return [x0, y0, x1, y1];
+}
 function insideRing([x, y], ring) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -215,7 +219,10 @@ async function renderArea(area, style) {
     // Green areas (woods, parks, grass, ...) for trees and grass.
     const green = ["landcover", "landuse", "park"].flatMap((layer) => m.querySourceFeatures("osm", { sourceLayer: layer }))
       .filter((f) => greenKind(f.properties));
-    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water, green };
+    // Land use and points of interest, to tell what each building is (houses, shops, school, ...).
+    const landuse = m.querySourceFeatures("osm", { sourceLayer: "landuse" }).filter((f) => f.properties.class);
+    const pois = m.querySourceFeatures("osm", { sourceLayer: "poi" }).filter((f) => f.geometry.type === "Point");
+    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water, green, landuse, pois };
   } finally {
     m.remove();
     box.remove();
@@ -403,14 +410,8 @@ function mipChain(image) {
 
 // ---------- step 2: the 3D scene ----------
 const toLocalRing = (ring, project) => ring.map((c) => project(c));
-function shapeFrom(localPolygon) {
-  const toVecs = (ring) => ring.slice(0, -1).map(([x, y]) => new THREE.Vector2(x, y));
-  const shape = new THREE.Shape(toVecs(localPolygon[0]));
-  for (const hole of localPolygon.slice(1)) shape.holes.push(new THREE.Path(toVecs(hole)));
-  return shape;
-}
 
-function buildScene({ area, mapImage, bounds, buildings, roads, water, green, terrain, addresses, neighbours, onChange, onCross }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross }) {
   const project = makeProjection(area);
   // Ground height (m) at a local point, relative to the ground at the middle of the area.
   const [cw, cs, ce, cn] = area.properties.bbox;
@@ -502,7 +503,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, te
 
   // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
   // A building cut at tile edges comes in pieces: its style, colour and size come from the whole.
-  const seen = new Set(), parts = [], footprints = [], whole = new Map();
+  const seen = new Set(), footprints = [], whole = new Map();
   const pieces = buildings.flatMap((f) => polygonsOf(f.geometry).map((poly) => ({ f, poly, local: poly.map((r) => toLocalRing(r, project)) })));
   for (const { f, local } of pieces) {
     const w = whole.get(f.group) || { area: 0, base: Infinity, pieces: 0, seed: local[0][0] };
@@ -512,37 +513,50 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, te
     w.pieces++;
     whole.set(f.group, w);
   }
+  // What each building is used for: the land use it stands in (smallest area wins) and the points
+  // of interest inside it (shops, school, church, ...).
+  const uses = landuse.flatMap((f) => polygonsOf(f.geometry).map((poly) => {
+    const ring = toLocalRing(poly[0], project);
+    return { cls: f.properties.class, ring, size: ringArea(ring), box: ringBox(ring) };
+  })).sort((a, b) => a.size - b.size);
+  const useAt = ([x, y]) => uses.find((u) => x >= u.box[0] && x <= u.box[2] && y >= u.box[1] && y <= u.box[3] && insideRing([x, y], u.ring))?.cls;
+  const poiGrid = new Map();
+  for (const f of pois) {
+    const [x, y] = project(f.geometry.coordinates), k = `${Math.floor(x / 20)},${Math.floor(y / 20)}`;
+    if (!poiGrid.has(k)) poiGrid.set(k, []);
+    poiGrid.get(k).push({ x, y, cls: f.properties.class });
+  }
+  const poisIn = (ring) => {
+    const [x0, y0, x1, y1] = ringBox(ring), out = [];
+    for (let gx = Math.floor(x0 / 20); gx <= Math.floor(x1 / 20); gx++) for (let gy = Math.floor(y0 / 20); gy <= Math.floor(y1 / 20); gy++) {
+      for (const q of poiGrid.get(`${gx},${gy}`) || []) if (insideRing([q.x, q.y], ring)) out.push(q.cls);
+    }
+    return out;
+  };
+
+  const bld = buildingBuilder(), types = {};
+  let count = 0;
   for (const { f, poly, local } of pieces) {
-    if (parts.length >= MAX_BUILDINGS) break;
+    if (count >= MAX_BUILDINGS) break;
     const top = Number(f.properties.render_height) || 8;
     const bottom = Number(f.properties.render_min_height) || 0;
     if (top <= bottom) continue;
-    {
-      const ring = poly[0];
-      if (ring.length < 4 || !insideArea(ring[0], areaPolys)) continue;
-      const key = `${ring[0][0].toFixed(7)},${ring[0][1].toFixed(7)},${ring.length},${top}`;
-      if (seen.has(key)) continue;  // the same piece can be listed twice
-      seen.add(key);
-      const w = whole.get(f.group);
-      const g = new THREE.ExtrudeGeometry(shapeFrom(local), { depth: top - bottom, bevelEnabled: false });
-      g.rotateX(-Math.PI / 2);
-      // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
-      // building's, so its pieces line up).
-      const base = w.base;
-      g.translate(0, base + bottom + 0.02, 0);
-      // Style, colours, windows; a roof on small houses (whole ones: a roof can't be split at a tile edge).
-      const roof = detailBuilding(g, local[0], base, top, bottom,
-        { area: w.area, seed: w.seed, roof: w.pieces === 1 });
-      parts.push(g);
-      if (roof) parts.push(roof);
-      if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
-    }
+    const ring = poly[0];
+    if (ring.length < 4 || !insideArea(ring[0], areaPolys)) continue;
+    const key = `${ring[0][0].toFixed(7)},${ring[0][1].toFixed(7)},${ring.length},${top}`;
+    if (seen.has(key)) continue;  // the same piece can be listed twice
+    seen.add(key);
+    const w = whole.get(f.group);
+    const [bx0, by0, bx1, by1] = ringBox(local[0]);
+    // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
+    // building's, so its pieces line up). Type, roof, facade and details from the generators.
+    const type = generateBuilding(bld, { poly: local, base: w.base, top, bottom, area: w.area, seed: w.seed, whole: w.pieces === 1,
+      landuse: useAt([(bx0 + bx1) / 2, (by0 + by1) / 2]), pois: poisIn(local[0]), colour: f.properties.colour });
+    if (type) { types[type] = (types[type] || 0) + 1; count++; }
+    if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
   }
-  if (parts.length) {
-    const merged = keep(mergeGeometries(parts, false));
-    parts.forEach((g) => g.dispose());
-    scene.add(new THREE.Mesh(merged, keep(buildingMaterial())));
-  }
+  if (!bld.empty) scene.add(new THREE.Mesh(keep(bld.geometry()), keep(buildingMaterial())));
+  active.buildingTypes = types;   // handy for checking from the console
 
   // Address pins (postal-code level).
   if (addresses.length) {
@@ -575,21 +589,32 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, te
     const g = f.geometry, p = f.properties;
     const parts = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
     for (const line of parts) {
-      if (line.length > 1) lines.push({ pts: line.map((c) => project(c)), cls: p.class, bridge: p.brunnel === "bridge", layer: p.layer });
+      if (line.length > 1) lines.push({ pts: line.map((c) => project(c)), cls: p.class, props: p, bridge: p.brunnel === "bridge", layer: p.layer });
     }
   }
-  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2) });
+  // Footprint grid, so street lights aren't put inside buildings.
+  const fpGrid = new Map();
+  footprints.forEach((r) => {
+    const [x0, y0, x1, y1] = ringBox(r);
+    for (let gx = Math.floor(x0 / 25); gx <= Math.floor(x1 / 25); gx++) for (let gy = Math.floor(y0 / 25); gy <= Math.floor(y1 / 25); gy++) {
+      const k = `${gx},${gy}`;
+      if (!fpGrid.has(k)) fpGrid.set(k, []);
+      fpGrid.get(k).push(r);
+    }
+  });
+  const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
+  const americas = (cw + ce) / 2 < -25;   // yellow centre lines in the Americas
+  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2), americas, blocked: inBuilding });
   scene.add(infra.group);
   disposables.push(infra);
   // Bridge pillars are obstacles when walking underneath.
   for (const [x, y] of infra.pillars) footprints.push([[x - 0.7, y - 0.7], [x + 0.7, y - 0.7], [x + 0.7, y + 0.7], [x - 0.7, y + 0.7], [x - 0.7, y - 0.7]]);
   // Trees and grass in the green areas; tree trunks are obstacles when walking.
-  const HALF = { motorway: 7, trunk: 6, primary: 5, secondary: 4.5, tertiary: 4, minor: 3, service: 2, track: 1.5, path: 0.9, rail: 1.6, transit: 1.6 };
   const [aw, as, ae, an] = area.properties.bbox;
   const nature = buildNature({
     areas: green.map((f) => ({ kind: greenKind(f.properties),
       polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
-    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: HALF[l.cls] || 3 })),
+    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2 })),
     water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground,
     seed: Math.floor(Math.abs(aw * 1e5 + as * 3e5 + ae * 7e5 + an * 11e5)) });
   scene.add(nature.group);

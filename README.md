@@ -9,7 +9,7 @@ Country, region and city choices are drawn purely from the extracted shapes. Onc
 Outside Canada, a city's neighbourhoods are loaded live from OpenStreetMap when the city opens.
 
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
-(cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, styled by size (houses with pitched roofs, apartment blocks, glass towers) with windows by floor and bay and varied wall colours (representative: the map has heights, not facades), with trees (dense in woods, scattered in parks, shrubs in scrub) and grass on lawns, meadows and parks, placed from the map's green areas (the map has no individual trees, so they are representative), with address pins at postal-code level.
+(cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, each built procedurally by type (see *Procedural buildings and infrastructure* below), with trees (dense in woods, scattered in parks, shrubs in scrub) and grass on lawns, meadows and parks, placed from the map's green areas (the map has no individual trees, so they are representative), with address pins at postal-code level.
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
 **Walk** switches to first person at eye height (1.7 m), starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
@@ -18,6 +18,55 @@ that area in turn.
 
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
+
+## Procedural buildings and infrastructure
+
+The 3D view classifies every building and way, then builds it with parametric generators, in the spirit of
+[Polyfork](https://polyfork.dev/)'s model programs: each type has a parameter schema (ranges, weighted choices,
+toggles), colourways and a facade or cross-section. What the map data says comes first; what it doesn't is picked
+from the schema with a random sequence seeded by the building's position, so a place always looks the same. The
+classification and the schemas are in [`viewer/classify3d.js`](viewer/classify3d.js), the generators in
+[`viewer/buildings3d.js`](viewer/buildings3d.js) and [`viewer/infra3d.js`](viewer/infra3d.js). The map has heights,
+footprints and road classes, not facades, roof shapes or lane counts, so the result is representative.
+
+**Buildings**, classified from height, footprint (area, its best-fit rectangle), the land use it stands in and the
+points of interest inside it:
+
+| Type | When | Built with |
+|---|---|---|
+| Place of worship | a place of worship inside | steep gable, tall arched windows, tower with spire |
+| Civic | school, hospital, library, town hall, ... | brick, ribbon windows, flat roof, parapet, plant |
+| Shed or garage | under 45 m², up to 5 m | gable, flat or mono-pitch roof, ribbed cladding |
+| Industrial | industrial land, or large and low | low-pitch, flat or sawtooth roof, strip windows, roller doors |
+| Office | commercial land, 20 m and up | curtain wall with spandrels, set-back top, plant |
+| Retail | retail/commercial land with shops, or large | shopfronts and sign band, parapet, rooftop units |
+| Residential tower | 36 m and up | punched windows, balconies, set-back top, plant room |
+| Shops with flats | shops inside, 7 m and up | shopfronts below, flats above |
+| Detached house | up to 12 m and 320 m² | gable, hip or pyramid roof, eaves, chimney, siding |
+| Row houses | long and narrow, up to 14 m | long gable or mansard, chimneys along the ridge, brick |
+| Apartment block | everything else | flat roof, parapet, stair core, plant, balconies |
+| Building part | raised parts | plain block |
+
+Pitched roofs need a whole, nearly rectangular footprint; others get a flat roof (small houses a pyramid roof).
+Windows, shopfronts, balconies, loading doors and wall finishes (siding, brick, ribbed metal) are drawn by the shader
+from each type's facade table, so they cost no geometry; storeys follow the real height.
+
+**Ways**, classified from the tiles' class, subclass, one-way, ramp, service and surface:
+
+| Type | Cross-section and furniture |
+|---|---|
+| Motorway | 3 lanes each way at 3.7 m, shoulders, edge lines, dashed lane lines, concrete median barrier, guardrails, tall lights |
+| Trunk, arterial, secondary | 2–4 lanes, edge lines, double centre line, sidewalks with curbs, cobra-head lights |
+| Collector | 2 lanes, dashed centre line, sidewalks, cobra-head lights |
+| Residential street | 2 narrow lanes, no lines, sidewalks, lantern posts |
+| Service, parking aisle, track | single lane; tracks and unpaved surfaces in gravel |
+| Footpath, pedestrian street, cycle path, steps | paving (cycle paths: centre line; steps: treads; pedestrian streets: lantern posts) |
+| Railway, light rail | ballast bed, sleepers, rails |
+| Tram | rails set in the street |
+
+Centre lines are yellow in the Americas and white elsewhere. Markings, sidewalks and barriers stop short of junctions;
+zebra crossings are painted where footpaths cross streets. Bridges are built by type: concrete parapets on hammerhead
+piers for roads, steel through-trusses for railways, posts and handrails for footbridges.
 
 ## People: friends, messages, voice and video calls
 

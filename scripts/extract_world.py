@@ -41,6 +41,20 @@ def rounded(coords):
     return [rounded(c) for c in coords]
 
 
+def polygons_of(g):
+    """The polygons in any shapely geometry."""
+    if g.is_empty:
+        return []
+    if g.geom_type == "Polygon":
+        return [g]
+    return [p for part in getattr(g, "geoms", []) for p in polygons_of(part)]
+
+
+def geo_coords(g):
+    from shapely.geometry import mapping
+    return json.loads(json.dumps(mapping(g)["coordinates"]))   # tuples -> lists
+
+
 def write(path, features):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"type": "FeatureCollection", "features": features},
@@ -120,15 +134,45 @@ def main():
     def feature(props, s):
         return {"type": "Feature", "properties": {**props, "bbox": s["bbox"]}, "geometry": s["geometry"]}
 
+    import shapely
+    from shapely.geometry import shape as to_shape
+
     t = time.time()
+    country_list = [s for s in shapes("country") if s["cc"]]
     regions = defaultdict(list)
     for s in shapes("region"):
         if s["cc"] and s["region"]:
             regions[s["cc"]].append(s)
+
+    # ---------- filling obviously missing pieces (rules 1-3) ----------
+    # Rule 1: part of a country covered by none of its regions (e.g. regions created recently and
+    # not yet in the data) becomes a region "Rest of <country>", so the country is fully tiled.
+    # Slivers along borders (from simplification) are ignored: only pieces that survive shrinking
+    # by 1/300 of the country's size, and are at least 0.5% of its area, count.
+    filled = 0
+    for c in country_list:
+        cc, regs = c["cc"], regions.get(c["cc"], [])
+        if cc == "CA" or len(regs) < 2:
+            continue
+        land = shapely.make_valid(to_shape(c["geometry"]))
+        gap = land.difference(shapely.union_all([shapely.make_valid(to_shape(r["geometry"])) for r in regs]))
+        d = max(c["bbox"][2] - c["bbox"][0], c["bbox"][3] - c["bbox"][1]) / 300
+        gap = gap.buffer(-d).buffer(d).intersection(gap)
+        pieces = sorted((p for p in polygons_of(gap) if p.area >= land.area * 0.005), key=lambda p: -p.area)
+        for i, p in enumerate(pieces, 1):
+            parts = polygons_of(shapely.make_valid(p.simplify(d / 2, preserve_topology=True)))
+            if not parts:
+                continue
+            g = parts[0] if len(parts) == 1 else shapely.MultiPolygon(parts)
+            regs.append({"oid": None, "cc": cc, "region": f"{cc}-REST{i}", "level": None,
+                         "name": f"Rest of {c['name']}" + (f" ({i})" if len(pieces) > 1 else ""),
+                         "geometry": {"type": g.geom_type, "coordinates": rounded(geo_coords(g))},
+                         "bbox": [round(v, 5) for v in g.bounds]})
+            filled += 1
+    print(f"rule 1: {filled} uncovered parts of countries added as regions", flush=True)
+
     # Each city goes to the region it lies in (by location: region codes on cities don't always
     # match the current regions, e.g. after a country redraws them), else the nearest region.
-    import shapely
-    from shapely.geometry import shape as to_shape
     trees = {}
     for cc, regs in regions.items():
         geoms = [shapely.make_valid(to_shape(r["geometry"])) for r in regs]
@@ -150,29 +194,27 @@ def main():
         cities[cc][reg].append(s)
     print(f"regions and cities read in {time.time() - t:.0f}s", flush=True)
 
-    # A city that is a region of its own (Addis Ababa, Berlin, Vienna, Bangkok, ...) exists in the
-    # data only as the region. So a small region whose mapped towns cover less than half of it
-    # is also listed as a city inside itself.
+    # Rule 2: a city that is a region of its own (Addis Ababa, Vienna, ...) exists in the data
+    # only as the region. So a small region whose mapped towns cover less than half of it is
+    # also listed as a city inside itself.
     added = 0
     for cc, (tree, geoms, regs) in trees.items():
         for geom, r in zip(geoms, regs):
             lat = (r["bbox"][1] + r["bbox"][3]) / 2
             km2 = geom.area * 111.32 ** 2 * math.cos(math.radians(lat))
-            if not geom.area or km2 > CITY_REGION_KM2:
+            if not geom.area or km2 > CITY_REGION_KM2 or r["oid"] is None:   # not the filled-in pieces
                 continue
             towns = [shapely.make_valid(to_shape(c["geometry"])) for c in cities[cc].get(r["region"], [])]
             covered = shapely.union_all(towns).intersection(geom).area / geom.area if towns else 0
             if covered < 0.5:
                 cities[cc][r["region"]].append({**r, "level": r.get("level")})
                 added += 1
-    print(f"{added} small regions also listed as cities", flush=True)
+    print(f"rule 2: {added} small regions also listed as cities", flush=True)
 
     shutil.rmtree(out, ignore_errors=True)   # no files left from earlier runs
-    countries = []
-    for s in shapes("country"):
+    countries, small = [], 0
+    for s in country_list:
         cc = s["cc"]
-        if not cc:
-            continue
         if cc == "CA":
             countries.append(feature({"id": cc, "name": s["name"], "regions": 13}, s))
             continue
@@ -181,6 +223,13 @@ def main():
         regs = regions.get(cc, []) if len(regions.get(cc, [])) >= 2 else []
         if not regs:   # no regions (or just one): the country's cities directly
             cities[cc] = {NOREGION: [c for items in cities[cc].values() for c in items]}
+            # Rule 3: a small country with no mapped city (Monaco, Vatican City, ...) is a
+            # city of its own.
+            lat = (s["bbox"][1] + s["bbox"][3]) / 2
+            km2 = shapely.make_valid(to_shape(s["geometry"])).area * 111.32 ** 2 * math.cos(math.radians(lat))
+            if not cities[cc][NOREGION] and km2 <= CITY_REGION_KM2:
+                cities[cc][NOREGION] = [{**s, "level": None}]
+                small += 1
         n_cities = sum(len(v) for v in cities[cc].values())
         countries.append(feature({"id": cc, "name": s["name"], "regions": len(regs), "cities": n_cities}, s))
         if regs:
@@ -195,6 +244,7 @@ def main():
                 cid = base if seen[base] == 1 else f"{base}-{seen[base]}"
                 feats.append(feature({"id": cid, "name": c["name"], "level": c["level"]}, c))
             write(out / cc / f"{reg}.geojson", feats)
+    print(f"rule 3: {small} small countries listed as their own city", flush=True)
     write(out / "countries.geojson", [lighter(f) for f in sorted(countries, key=lambda f: f["properties"]["name"])])
     print(f"{len(countries)} countries, {sum(len(v) for v in regions.values())} regions, "
           f"{sum(len(c) for v in cities.values() for c in v.values())} cities", flush=True)

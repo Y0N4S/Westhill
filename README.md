@@ -62,6 +62,18 @@ about 5 minutes to download plus processing):
 python -P scripts/extract_world.py build viewer
 ```
 
+The extraction fills obviously missing pieces by fixed rules (each run prints how many it applied):
+
+1. **Uncovered parts of a country** (no region covers them, e.g. regions created after the data was made) become
+   a region "Rest of *country*". Border slivers from simplification are ignored: a piece must survive shrinking by
+   1/300 of the country's size and be at least 0.5% of its area.
+2. **Cities that are regions of their own** (Addis Ababa, Vienna, …) exist only as the region. A region under
+   5,000 km² whose mapped towns cover less than half of it is also listed as a city inside itself.
+3. **Small countries with no mapped city** (under 5,000 km²) are listed as a city of their own.
+
+Cities are placed in the region they lie in (by location, else the nearest region), not by the region code they
+carry, which can be out of date.
+
 Canada's detailed levels need Python 3 with `pip install osmium shapely`, and a Canada extract (6.5 GB) from
 [Geofabrik](https://download.geofabrik.de/north-america/canada.html).
 

@@ -108,6 +108,16 @@ drop policy if exists "signals: clean up own" on public.signals;
 create policy "signals: clean up own" on public.signals
   for delete to authenticated using (auth.uid() in (sender, recipient));
 
+-- ---------- table access for signed-in users ----------
+-- Newer Supabase projects don't open new tables to the website's roles automatically. Signed-in
+-- users get exactly what the rules above allow; signed-out visitors get nothing.
+grant usage on schema public to authenticated;
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.friendships to authenticated;
+grant select, insert on public.messages to authenticated;
+grant update (read_at) on public.messages to authenticated;
+grant select, insert, delete on public.signals to authenticated;
+
 -- ---------- live updates ----------
 -- New messages, friend requests and call signals reach the other person's browser straight away.
 do $$

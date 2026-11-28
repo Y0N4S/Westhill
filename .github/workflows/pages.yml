@@ -27,5 +27,21 @@ jobs:
       - uses: actions/upload-pages-artifact@v4
         with:
           path: viewer
-      - id: deployment
+      # The site is large; GitHub sometimes hasn't finished registering the upload when the deploy
+      # looks for it ("No artifacts named github-pages"). Wait and try again before giving up.
+      - id: first
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+      - if: steps.first.outcome == 'failure'
+        run: sleep 60
+      - id: second
+        if: steps.first.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.first.outcome == 'failure' && steps.second.outcome == 'failure'
+        run: sleep 120
+      - id: third
+        if: steps.first.outcome == 'failure' && steps.second.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - id: deployment
+        run: echo "page_url=${{ steps.first.outputs.page_url || steps.second.outputs.page_url || steps.third.outputs.page_url }}" >> "$GITHUB_OUTPUT"

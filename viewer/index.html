@@ -292,6 +292,47 @@
   }
   #v3-mini[hidden] { display: none; }
   @media (max-width: 600px) { #v3-mini { width: 128px; height: 128px; } }
+
+  /* Title bar in 3D: place and city, never wider than the screen */
+  #v3-bar { max-width: calc(100vw - 28px); }
+  .v3-names { display: flex; flex-direction: column; min-width: 0; }
+  #v3-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.15; }
+  #v3-city { font-size: 12px; color: var(--muted); font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #v3-city:empty { display: none; }
+  #here { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #hud { min-width: 0; }
+  #v3-status, #v3-hint { max-width: calc(100vw - 28px); white-space: normal; text-align: center; }
+
+  /* Phones upright: compact title; Where to? below it; minimap below that */
+  @media (max-width: 600px) {
+    #v3-bar, #hud { padding: 6px 10px 6px 8px; gap: 8px; }
+    #v3-title, #here { font-size: 16px; }
+    #v3-close, #back { width: 28px; height: 28px; }
+    #v3-where, #v3-nav { top: 62px; }
+    #v3-mini { top: 116px; }
+    #v3-nav-step { font-size: 14.5px; }
+    #v3-walk, #btn3d { bottom: 18px; padding: 9px 16px; }
+    #v3-hint { bottom: 70px; font-size: 12px; }
+    #topright { right: 52px; }
+    #account, #people, #search-open { padding: 6px 9px; }
+  }
+  /* Phones on their side and short windows: little height, so keep to the edges */
+  @media (max-height: 500px) {
+    #v3-bar, #hud { padding: 5px 10px 5px 8px; }
+    #v3-title, #here { font-size: 15px; }
+    #v3-where, #v3-nav { top: 10px; width: min(360px, calc(100vw - 420px)); min-width: 200px; }
+    #v3-nav .buttons { margin-top: 4px; }
+    #v3-mini { top: 10px; width: 104px; height: 104px; }
+    #v3-modes { top: auto; bottom: 10px; transform: none; flex-direction: row; gap: 6px; }
+    #v3-modes button { width: 42px; height: 42px; }
+    #v3-modes .gear { margin-top: 0; margin-left: 4px; }
+    #v3-modes svg { width: 24px; height: 24px; }
+    #v3-settings { top: 10px; bottom: 62px; transform: none; max-height: none; right: 14px; }
+    #v3-walk, #btn3d { bottom: 10px; padding: 8px 14px; font-size: 13px; }
+    #v3-hint { bottom: 56px; }
+    #v3-people, #v3-logout { top: auto; bottom: 62px; }
+  }
 </style>
 </head>
 <body>
@@ -322,7 +363,7 @@
   <canvas id="v3-canvas"></canvas>
   <div id="v3-bar">
     <button id="v3-close" type="button" aria-label="Back to the map" title="Back to the map">‹</button>
-    <h2 id="v3-title"></h2>
+    <div class="v3-names"><h2 id="v3-title"></h2><small id="v3-city"></small></div>
   </div>
   <div id="v3-status" role="status"></div>
   <div id="v3-hint"></div>

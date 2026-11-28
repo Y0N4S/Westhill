@@ -89,7 +89,7 @@ function resetInput() {
 // neighbours: [{ geometry, title, path }] areas sharing a boundary that the walker can step into.
 // onChange: called when the view's mode changes, so the caller can save it.
 // onCross(neighbour, walkState): the walker stepped into a neighbour.
-export async function open3D({ area, title, style, country = null, addresses = [], neighbours = [], resume = null,
+export async function open3D({ area, title, city = "", style, country = null, addresses = [], neighbours = [], resume = null,
   onChange = () => {}, onCross = () => {}, onJump = null }) {
   jumpTo = onJump;
   const token = {};
@@ -101,6 +101,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
   } else {
     close3D();
     $("v3-title").textContent = title;
+    $("v3-city").textContent = city && city !== title ? city : "";
     $("v3-status").textContent = "Building 3D view…";
     $("v3-status").hidden = false;
     $("v3-hint").hidden = true;
@@ -121,6 +122,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
+    $("v3-city").textContent = city && city !== title ? city : "";   // the city, always shown in 3D
     await buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false; $("v3-modes").hidden = false; $("v3-where").hidden = !!nav;

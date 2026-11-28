@@ -9,6 +9,7 @@ import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind } from "./nature3d.js";
+import { buildingMaterial, detailBuilding } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -446,15 +447,18 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, te
       const g = new THREE.ExtrudeGeometry(shapeFrom(local), { depth: top - bottom, bevelEnabled: false });
       g.rotateX(-Math.PI / 2);
       // Stand on the ground: the building's lowest corner, so no side floats on a slope.
-      g.translate(0, Math.min(...local[0].map(ground)) + bottom + 0.02, 0);
+      const base = Math.min(...local[0].map(ground));
+      g.translate(0, base + bottom + 0.02, 0);
+      const roof = detailBuilding(g, local[0], base, top, bottom);   // style, colours, windows; a roof on small houses
       parts.push(g);
+      if (roof) parts.push(roof);
       if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
     }
   }
   if (parts.length) {
     const merged = keep(mergeGeometries(parts, false));
     parts.forEach((g) => g.dispose());
-    scene.add(new THREE.Mesh(merged, keep(new THREE.MeshLambertMaterial({ color: "#e4dccf" }))));
+    scene.add(new THREE.Mesh(merged, keep(buildingMaterial())));
   }
 
   // Address pins (postal-code level).

@@ -27,9 +27,12 @@ let view = { tab: "chats", chat: null };
 let chatMessages = [];          // messages in the open chat, oldest first
 
 // ---------- start ----------
-export async function initSocial(user) {
+let view_ = null;               // the map's view hooks (getView, applyView, stopFollowing, onLocalChange)
+
+export async function initSocial(user, viewApi = null) {
   if (!sb || !user) return;
   userId = user.id;
+  view_ = viewApi;
   for (const id of ["people", "v3-people"]) $(id).addEventListener("click", () => openPanel());
   $("social-close").addEventListener("click", closePanel);
   $("social-back").addEventListener("click", () => { view.chat = null; render(); });
@@ -37,6 +40,8 @@ export async function initSocial(user) {
     if (e.key === "Escape" && !$("social").hidden) { e.stopImmediatePropagation(); if (view.chat) { view.chat = null; render(); } else closePanel(); }
   }, true);
   wireCallButtons();
+  $("social-share").onclick = () => startShare(view.chat);
+  $("share-stop").onclick = () => (sharing ? stopShare() : watching ? leaveView(true) : null);
 
   const { data, error } = await sb.from("profiles").select("*").eq("id", userId).maybeSingle();
   if (error) {
@@ -454,6 +459,7 @@ async function acceptCall() {
 async function onSignal(s) {
   sb.from("signals").delete().eq("id", s.id).then(() => {});   // handled: clean up
   if (Date.now() - new Date(s.created_at).getTime() > STALE) return;
+  if (s.kind.startsWith("view-")) return onViewSignal(s);
   const ours = call && call.id === s.call_id;
   if (s.kind === "offer") {
     if (call) { signal("busy", null, s.sender, s.call_id); return; }
@@ -524,3 +530,127 @@ function hideCall() { $("call").hidden = true; }
 
 // Hang up when the page closes, so the other side isn't left waiting.
 addEventListener("pagehide", () => { if (call) endCall("Call ended", true); });
+
+// ---------- "Share my view": friends follow what you see, live ----------
+// The invitation goes through the friends-only signals table; the view itself (place, map camera,
+// 3D camera) is broadcast on a Realtime channel named after a random session id that only the
+// invited friends learn. Nothing is stored.
+let sharing = null;    // { session, channel, viewers: Set, invited: Set, unlisten, timer, last }
+let watching = null;   // { session, channel, from }
+
+const viewChannel = (session) => sb.channel(`view-${session}`, { config: { broadcast: { self: false } } });
+
+async function startShare(friend) {
+  if (!friend || !view_) return;
+  if (watching) leaveView(true);
+  if (!sharing) {
+    const session = crypto.randomUUID();
+    const channel = viewChannel(session);
+    sharing = { session, channel, viewers: new Set(), invited: new Set(), last: "" };
+    channel
+      .on("broadcast", { event: "hello" }, () => sendView(true))
+      .on("broadcast", { event: "leave" }, ({ payload }) => {
+        sharing?.viewers.delete(payload?.id);
+        shareBar();
+      })
+      .subscribe();
+    sharing.unlisten = view_.onLocalChange(() => {
+      clearTimeout(sharing?.timer);
+      if (sharing) sharing.timer = setTimeout(() => sendView(false), 120);
+    });
+  }
+  sharing.invited.add(friend);
+  await signal("view-invite", null, friend, sharing.session);
+  notify("Invitation sent", `${nameOf(friend)} can now follow your view once they accept.`);
+  shareBar();
+}
+
+function sendView(force) {
+  if (!sharing) return;
+  const v = view_.getView(), text = JSON.stringify(v);
+  if (!force && text === sharing.last) return;
+  sharing.last = text;
+  sharing.channel.send({ type: "broadcast", event: "view", payload: v });
+}
+
+async function stopShare() {
+  if (!sharing) return;
+  const s = sharing;
+  sharing = null;
+  s.unlisten?.();
+  clearTimeout(s.timer);
+  s.channel.send({ type: "broadcast", event: "end", payload: {} });
+  for (const id of new Set([...s.invited, ...s.viewers])) signal("view-end", null, id, s.session);
+  setTimeout(() => sb.removeChannel(s.channel), 500);
+  shareBar();
+}
+
+function joinView(session, from) {
+  if (watching) leaveView(true);
+  const channel = viewChannel(session);
+  watching = { session, channel, from };
+  channel
+    .on("broadcast", { event: "view" }, ({ payload }) => { if (watching?.session === session) view_?.applyView(payload); })
+    .on("broadcast", { event: "end" }, () => { if (watching?.session === session) { leaveView(false); notify(nameOf(from), "stopped sharing their view."); } })
+    .subscribe((status) => { if (status === "SUBSCRIBED") channel.send({ type: "broadcast", event: "hello", payload: { id: me.id } }); });
+  shareBar();
+}
+
+function leaveView(tellSharer) {
+  if (!watching) return;
+  const w = watching;
+  watching = null;
+  view_?.stopFollowing();
+  if (tellSharer) w.channel.send({ type: "broadcast", event: "leave", payload: { id: me.id } });
+  setTimeout(() => sb.removeChannel(w.channel), 500);
+  shareBar();
+}
+
+async function onViewSignal(s) {
+  await loadPeople([s.sender]);
+  if (s.kind === "view-invite") {
+    inviteCard(`${nameOf(s.sender)} wants to show you their view`, "Follow along on the map and in 3D as they explore.",
+      () => { signal("view-accept", null, s.sender, s.call_id); joinView(s.call_id, s.sender); },
+      () => signal("view-decline", null, s.sender, s.call_id));
+  } else if (s.kind === "view-accept" && sharing?.session === s.call_id) {
+    sharing.viewers.add(s.sender);
+    shareBar();
+    sendView(true);
+    notify(nameOf(s.sender), "is now following your view.");
+  } else if (s.kind === "view-decline" && sharing?.session === s.call_id) {
+    notify(nameOf(s.sender), "declined to follow your view.");
+  } else if (s.kind === "view-end" && watching?.session === s.call_id) {
+    leaveView(false);
+    notify(nameOf(s.sender), "stopped sharing their view.");
+  }
+}
+
+// The bar at the bottom while sharing or following.
+function shareBar() {
+  const bar = $("share-bar");
+  if (sharing) {
+    const names = [...sharing.viewers].map(nameOf);
+    $("share-text").textContent = names.length ? `Sharing your view with ${names.join(", ")}` : "Sharing your view: waiting for your friend to accept";
+    $("share-stop").textContent = "Stop sharing";
+  } else if (watching) {
+    $("share-text").textContent = `Viewing ${nameOf(watching.from)}'s view`;
+    $("share-stop").textContent = "Leave";
+  }
+  bar.hidden = !sharing && !watching;
+}
+
+// An invitation with Accept / Decline that stays until answered (or a minute passes).
+function inviteCard(title, body, onAccept, onDecline) {
+  if (document.hidden && canNotify()) notify(title, body);
+  const yes = el("button", { type: "button", className: "s-btn primary", textContent: "Accept" });
+  const no = el("button", { type: "button", className: "s-btn", textContent: "Decline" });
+  const card = el("div", { className: "toast invite" }, el("b", { textContent: title }), el("span", { textContent: body }),
+    el("div", { className: "toast-actions" }, yes, no));
+  const close = () => { clearTimeout(timer); card.remove(); };
+  yes.onclick = (e) => { e.stopPropagation(); close(); onAccept(); };
+  no.onclick = (e) => { e.stopPropagation(); close(); onDecline(); };
+  const timer = setTimeout(() => { card.remove(); onDecline(); }, 60000);
+  $("toasts").append(card);
+}
+
+addEventListener("pagehide", () => { if (sharing) stopShare(); if (watching) leaveView(true); });

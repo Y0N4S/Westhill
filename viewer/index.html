@@ -118,6 +118,17 @@
   .toast b { display: block; margin-bottom: 2px; }
   .toast span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: #4b453d; }
   @keyframes toast-in { from { transform: translateY(-8px); opacity: 0; } }
+  .toast.invite { cursor: default; }
+  .toast-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .toast-actions .s-btn { flex: 1; }
+  #share-bar {
+    position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 35; display: flex; align-items: center; gap: 10px;
+    max-width: calc(100vw - 24px); padding: 8px 8px 8px 14px; background: var(--accent); color: #fff; font-size: 13.5px; font-weight: 600;
+    box-shadow: 0 3px 14px rgba(0, 0, 0, 0.28); border-radius: 22px;
+  }
+  #share-bar[hidden] { display: none; }
+  #share-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #share-stop { flex: none; border: 0; border-radius: 16px; padding: 6px 12px; background: #fff; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; }
   .s-notify { align-self: center; border: 1px dashed #d6cfc4; background: #fffaf3; padding: 7px 10px; font: inherit; font-size: 12.5px; cursor: pointer; }
   #tip {
     position: absolute; z-index: 6; pointer-events: none; display: none; background: #1f1d1a; color: #fff;
@@ -232,6 +243,7 @@
     <span id="social-calls" hidden>
       <button id="social-voice" type="button" title="Voice call">Call</button>
       <button id="social-video" type="button" title="Video call">Video</button>
+      <button id="social-share" type="button" title="Invite them to follow what you see, live">Share view</button>
     </span>
     <button id="social-close" type="button" aria-label="Close">✕</button>
   </header>
@@ -254,6 +266,7 @@
   </div>
 </div>
 <div id="toasts" aria-live="polite"></div>
+<div id="share-bar" hidden role="status"><span id="share-text"></span><button id="share-stop" type="button">Stop sharing</button></div>
 <script type="importmap">{ "imports": { "three": "./lib/three/three.module.js" } }</script><script src="lib/pmtiles.js"></script>
 <script src="lib/supabase.js"></script>
 <script type="module" src="app.js"></script>

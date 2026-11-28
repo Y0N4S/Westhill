@@ -92,11 +92,15 @@ create table if not exists public.signals (
   sender uuid not null default auth.uid() references public.profiles (id) on delete cascade,
   recipient uuid not null references public.profiles (id) on delete cascade,
   call_id uuid not null,
-  kind text not null check (kind in ('offer', 'answer', 'candidate', 'decline', 'hangup', 'busy')),
+  kind text not null,
   payload jsonb,
   created_at timestamptz not null default now()
 );
 create index if not exists signals_recipient on public.signals (recipient, created_at);
+-- Call setup, plus invitations to see someone's view ("Share my view").
+alter table public.signals drop constraint if exists signals_kind_check;
+alter table public.signals add constraint signals_kind_check check (kind in (
+  'offer', 'answer', 'candidate', 'decline', 'hangup', 'busy', 'view-invite', 'view-accept', 'view-decline', 'view-end'));
 alter table public.signals enable row level security;
 drop policy if exists "signals: see own" on public.signals;
 create policy "signals: see own" on public.signals

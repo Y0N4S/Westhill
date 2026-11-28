@@ -26,7 +26,8 @@ if (user) {
   document.getElementById("v3-logout").hidden = false;
   document.getElementById("v3-logout").addEventListener("click", doLogOut);
   // People: friends, messages and calls (loaded after the map, so it doesn't slow the start).
-  import("./social.js").then((m) => m.initSocial(user)).catch((err) => console.warn("People unavailable:", err));
+  import("./social.js").then((m) => m.initSocial(user, { getView, applyView, stopFollowing, onLocalChange }))
+    .catch((err) => console.warn("People unavailable:", err));
   // Every save also records the 3D view, if one is open, so it can be reopened next time.
   setExtraState(() => {
     const s = view3d?.get3DState();
@@ -364,6 +365,42 @@ async function open3DView(resume = null) {
   view3d.open3D({ ...current3D, style, resume, onChange: save, onCross });
 }
 
+// ---------- "Share my view" ----------
+// What I'm looking at: the place, the map camera and, if open, the 3D camera.
+function getView() {
+  const c = map.getCenter();
+  const v3 = view3d && !$("view3d").hidden ? view3d.get3DState() : null;
+  return { hash: location.hash || "#/", cam: { c: [c.lng, c.lat], z: map.getZoom(), b: map.getBearing(), p: map.getPitch() }, v3 };
+}
+// Follow someone else's view: go to their place, then match their map or 3D camera. If the place
+// is still loading, the end of route() applies the rest.
+let following = null;
+function applyView(v) {
+  following = v;
+  if ((location.hash || "#/") !== v.hash) { location.hash = v.hash; return; }
+  followUp();
+}
+function followUp() {
+  const v = following;
+  if (!v) return;
+  if (v.v3) {
+    if ($("view3d").hidden) { if (current3D) open3DView(v.v3); }
+    else view3d?.follow3D(v.v3);
+  } else {
+    if (!$("view3d").hidden) close3DView();
+    map.jumpTo({ center: v.cam.c, zoom: v.cam.z, bearing: v.cam.b, pitch: v.cam.p });
+  }
+}
+function stopFollowing() { following = null; }
+window.viewApi = { getView, applyView, stopFollowing };   // handy from the browser console (and the smoke test)
+// Call `cb` whenever my view changes (map moves, a new place, or the 3D camera moving).
+function onLocalChange(cb) {
+  map.on("move", cb);
+  addEventListener("hashchange", cb);
+  const poll = setInterval(() => { if (!$("view3d").hidden) cb(); }, 200);
+  return () => { map.off("move", cb); removeEventListener("hashchange", cb); clearInterval(poll); };
+}
+
 // Areas of the same level that touch this one (other neighbourhoods of the city, or other postal
 // codes of the city), with the path to each, so 3D walking can carry on into them.
 function neighboursOf(L, area) {
@@ -538,6 +575,7 @@ async function route() {
     const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || distF || provF || countryF;
     if (target) map.fitBounds(bboxOf(target), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
     else map.fitBounds(WORLD, { padding: padding(), duration: 900 });
+    if (following) followUp();   // following someone's view: match their camera here
   } catch (err) {
     console.error(err);
     if (crossing) { crossing = null; close3DView(); }

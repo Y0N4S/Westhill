@@ -33,6 +33,11 @@ system notifications once turned on in the People panel. Calls never take over t
 small card with Accept and Decline, and a call in progress (with video, if it's a video call) stays in that card,
 which can be dragged anywhere. Video calls show only the other person, not your own camera.
 
+**Share view** (in a chat) invites a friend to follow what you see, live: the place you're on, the map camera and, in
+3D, your overview camera or your walk. They accept or decline; while sharing, a bar shows who's following, with Stop
+sharing (Leave on their side). The invitation goes through the friends-only signals table; the view itself is
+broadcast on a Realtime channel named after a random session id that only the invited friends learn, and isn't stored.
+
 Calls are peer to peer (WebRTC): the browsers exchange their call setup through Supabase, then audio and video go
 directly between them, never through a server. Public STUN servers help them connect; on some strict networks (some
 mobile carriers, company firewalls) a call needs a relay (TURN) server, which isn't set up, so the call can't connect.

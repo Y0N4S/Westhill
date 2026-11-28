@@ -106,6 +106,20 @@ export function close3D() {
   $("view3d").hidden = true;
 }
 
+// Follow someone else's view ("Share my view"): move to their camera. Returns false if no 3D
+// view is open here yet (the caller opens one first).
+export function follow3D(state) {
+  if (!active?.walk || !state) return false;
+  if (state.mode === "walk") {
+    if (!active.walk.on) active.walk.enter(state);
+    else active.walk.teleport(state);
+  } else if (state.mode === "overview") {
+    if (active.walk.on) active.walk.exit();
+    active.setOverview(state);
+  }
+  return true;
+}
+
 // The current 3D state, for saving: null when no 3D view is open.
 export function get3DState() {
   if (!active?.walk) return null;
@@ -624,7 +638,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
     pos,
     yaw: () => yaw,
     state: () => ({ mode: "walk", x: Math.round(pos[0] * 10) / 10, y: Math.round(pos[1] * 10) / 10,
-      yaw: Math.round(yaw * 1000) / 1000, pitch: Math.round(pitch * 1000) / 1000 }),
+      yaw: Math.round(yaw * 1000) / 1000, pitch: Math.round(pitch * 1000) / 1000, h: Math.round(h * 100) / 100 }),
     // at: a saved walk state to continue from; otherwise start at the area's centre.
     enter(at = null) {
       const p = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? nearestFree([at.x, at.y]) : null;
@@ -652,6 +666,15 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
           : "Click to look with the mouse · WASD or arrows to walk · Shift to run · Esc to stop", 8000);
       }
       onChange();
+    },
+    // Jump straight to a position and heading (following someone else's walk).
+    teleport(at) {
+      if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) return;
+      pos[0] = at.x; pos[1] = at.y;
+      yaw = at.yaw || 0; pitch = at.pitch || 0;
+      h = Number.isFinite(at.h) ? at.h : ground(pos);   // on a bridge deck too
+      lastInside[0] = pos[0]; lastInside[1] = pos[1];
+      place();
     },
     // The neighbour couldn't be loaded: step back into this area and carry on.
     unfreeze() {

@@ -18,6 +18,14 @@ const MAX_BUILDINGS = 20000;
 const EYE = 1.7;                   // first-person eye height (metres)
 const SKY = "#dde7ef";             // background colour (also the neighbouring ground's)
 const WALK = 1.6, RUN = 6;         // metres per second
+// Ways of getting about in first person: eye height (m), speeds (m/s; fast with Shift or a long
+// push of the thumb stick), how far to keep from walls (m) and field of view. Driving keeps to
+// drivable roads and steers like a car.
+const TRAVEL = {
+  walk:  { label: "walking", stop: "Stop walking", eye: EYE, speed: WALK, fast: RUN, body: 0.45, fov: 70 },
+  bike:  { label: "cycling", stop: "Stop cycling", eye: 1.55, speed: 5, fast: 9, body: 0.5, fov: 74 },
+  drive: { label: "driving", stop: "Stop driving", eye: 1.2, speed: 14, fast: 25, body: 1.0, fov: 76 },
+};
 const $ = (id) => document.getElementById(id);
 
 let active = null;     // { dispose, walk, ... } while the 3D view is open
@@ -57,7 +65,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     $("v3-status").textContent = "Building 3D view…";
     $("v3-status").hidden = false;
     $("v3-hint").hidden = true;
-    $("v3-walk").hidden = true;
+    $("v3-walk").hidden = true; $("v3-modes").hidden = true;
     $("v3-canvas").style.visibility = "hidden";   // never show the previous area while this one builds
     $("view3d").hidden = false;
     active = { dispose() {} };
@@ -76,7 +84,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     $("v3-title").textContent = title;
     buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country });
     $("v3-status").hidden = true;
-    $("v3-walk").hidden = false;
+    $("v3-walk").hidden = false; $("v3-modes").hidden = false;
     if (resume?.mode === "walk") {
       const at = resume.lon != null ? { ...resume, ...xyOf(active.project([resume.lon, resume.lat])) } : resume;
       active.walk.enter(at);
@@ -102,7 +110,7 @@ export function close3D() {
   resetInput();
   active = null;
   $("v3-canvas").style.visibility = "hidden";
-  $("v3-walk").hidden = true;
+  $("v3-walk").hidden = true; $("v3-modes").hidden = true;
   $("v3-stick").hidden = true;
   $("v3-mini").hidden = true;
   $("view3d").hidden = true;
@@ -640,10 +648,39 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
   const decks = infra.decks;
   const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
-  const walk = makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos,
+  // Roads a car can use (carriageways, bridges included), with their half widths.
+  const drivable = lines.filter((l) => !l.way.rail && !l.way.path && l.way.id !== "track").map((l) => ({ pts: l.pts, half: l.way.carriage / 2 }));
+  const walk = makeWalker({ scene, drivable, camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos,
     minimap, onChange, project, onCross });
   active.walk = walk;
   active.project = project;
+  // Start walking, cycling or driving: at the spot under the pointer (an icon dropped on the
+  // scene), facing the way the camera looks; without a spot, from the area's centre.
+  active.startTravel = (mode, cx, cy) => {
+    let at = null;
+    if (cx != null) {
+      const r = canvas.getBoundingClientRect();
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+      const o = ray.ray.origin, d = ray.ray.direction;
+      let p = null;
+      if (d.y < -1e-3) {
+        // Where the ray meets the ground: a level plane, refined a few times to the terrain.
+        let y = 0;
+        for (let i = 0; i < 6; i++) {
+          const t = (y - o.y) / d.y;
+          if (t < 0) break;
+          p = [o.x + d.x * t, -(o.z + d.z * t)];
+          y = ground(p);
+        }
+      }
+      if (!p || !insideArea(p, areaLocal)) { hint("Drop it on the ground inside the area.", 3000); return; }
+      const dir = new THREE.Vector3();
+      camera.getWorldDirection(dir);
+      at = { x: p[0], y: p[1], yaw: Math.atan2(-dir.x, -dir.z) };
+    } else if (walk.on && walk.travel() === mode) { walk.exit(); return; }    // clicking the one in use stops
+    walk.enter(at, mode);
+  };
   const r1 = (v) => Math.round(v * 10) / 10;
   active.overviewState = () => ({ mode: "overview",
     cam: camera.position.toArray().map(r1), target: controls.target.toArray().map(r1) });
@@ -691,7 +728,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
 // Phone: left thumb walks (joystick), right thumb looks around.
 // You can't walk through buildings. The area's edge is a wall except where it is shared with a
 // neighbouring area: stepping across there walks you on into that area.
-function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos, minimap,
+function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, ground, overviewPos, minimap,
   onChange, project, onCross }) {
   // Grid index of building footprints for quick collision checks.
   const CELL = 20, grid = new Map();
@@ -709,7 +746,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
   });
   // The walker has a body: it keeps BODY metres from every wall, so the camera (10 cm near plane)
   // never comes close enough to cut through a wall and show the inside of a building.
-  const BODY = 0.45;
+  let BODY = TRAVEL.walk.body;              // per way of travel (a car is wider)
   const inBuilding = (p) => {
     const seen = new Set();
     for (const dx of [-BODY, BODY]) for (const dy of [-BODY, BODY]) {
@@ -722,6 +759,42 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
     return false;
   };
   const free = (p) => insideArea(p, areaLocal) && !inBuilding(p);                 // in this area
+  // Drivable road segments, for keeping a car on the road and finding a road to start on.
+  const RCELL = 25, roadGrid = new Map(), roadSegs = [];
+  for (const r of drivable) for (let i = 1; i < r.pts.length; i++) {
+    const s = { a: r.pts[i - 1], b: r.pts[i], half: r.half }, k = roadSegs.push(s) - 1;
+    for (let gx = Math.floor((Math.min(s.a[0], s.b[0]) - s.half) / RCELL); gx <= Math.floor((Math.max(s.a[0], s.b[0]) + s.half) / RCELL); gx++) {
+      for (let gy = Math.floor((Math.min(s.a[1], s.b[1]) - s.half) / RCELL); gy <= Math.floor((Math.max(s.a[1], s.b[1]) + s.half) / RCELL); gy++) {
+        const key = `${gx},${gy}`;
+        if (!roadGrid.has(key)) roadGrid.set(key, []);
+        roadGrid.get(key).push(k);
+      }
+    }
+  }
+  const segNear = ({ a, b }, [x, y]) => {
+    const vx = b[0] - a[0], vy = b[1] - a[1], l2 = vx * vx + vy * vy || 1;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / l2));
+    return { p: [a[0] + t * vx, a[1] + t * vy], d: Math.hypot(a[0] + t * vx - x, a[1] + t * vy - y), dir: [vx, vy] };
+  };
+  const onDrivable = (p) => (roadGrid.get(`${Math.floor(p[0] / RCELL)},${Math.floor(p[1] / RCELL)}`) || [])
+    .some((k) => segNear(roadSegs[k], p).d < roadSegs[k].half + 0.4);
+  // The nearest point on a drivable road within `max` m, heading the way closest to `yaw0`.
+  function nearestRoad(p, max, yaw0) {
+    let best = null;
+    for (const s of roadSegs) {
+      const n = segNear(s, p);
+      if (n.d < max && (!best || n.d < best.d)) best = n;
+    }
+    if (!best) return null;
+    let yaw1 = Math.atan2(-best.dir[0], best.dir[1]);
+    const diff = Math.atan2(Math.sin(yaw1 - yaw0), Math.cos(yaw1 - yaw0));
+    if (Math.abs(diff) > Math.PI / 2) yaw1 += Math.PI;                         // drive the way you were facing
+    // Keep to the right-hand lane when the road is wide enough.
+    const s = roadSegs.find((x) => segNear(x, best.p).d < 0.01) || { half: 3 };
+    const off = s.half > 3 ? Math.min(s.half / 2, 3) : 0;
+    const right = [Math.cos(yaw1), Math.sin(yaw1)];
+    return { p: [best.p[0] + right[0] * off, best.p[1] + right[1] * off], yaw: yaw1 };
+  }
   const neighbourAt = (p) => nbLocal.find((n) => insideArea(p, n.polys));
   // Where you stand: the ground (0) or a bridge deck. From the current height you can step to a
   // surface at most STEP higher or lower, so you walk up a ramp onto a bridge, stay on it, and can
@@ -786,6 +859,11 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
   }
 
   let yaw = 0, pitch = 0;
+  let travel = "walk", speedNow = 0, lookYaw = 0;   // driving: speed along the heading, and the view turned from it
+  const rig = makeRig();
+  rig.visible = false;
+  camera.add(rig);
+  if (!camera.parent) scene.add(camera);
   let frozen = false;                       // stepped into a neighbour: wait here while it loads
   const pos = [0, 0];                       // local metres (x east, y north)
   const lastInside = [0, 0];
@@ -794,35 +872,56 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
     on: false,
     pos,
     yaw: () => yaw,
-    state: () => ({ mode: "walk", x: Math.round(pos[0] * 10) / 10, y: Math.round(pos[1] * 10) / 10,
+    travel: () => travel,
+    state: () => ({ mode: "walk", travel, x: Math.round(pos[0] * 10) / 10, y: Math.round(pos[1] * 10) / 10,
       yaw: Math.round(yaw * 1000) / 1000, pitch: Math.round(pitch * 1000) / 1000, h: Math.round(h * 100) / 100 }),
-    // at: a saved walk state to continue from; otherwise start at the area's centre.
-    enter(at = null) {
-      const p = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? nearestFree([at.x, at.y]) : null;
+    // at: a saved walk state to continue from (or a dropped spot); otherwise start at the area's
+    // centre. how: "walk", "bike" or "drive" (else the saved one, else walking). Returns false if
+    // there is nowhere to do it (no road near to drive on).
+    enter(at = null, how = null) {
+      const mode = TRAVEL[how] ? how : TRAVEL[at?.travel] ? at.travel : "walk";
+      BODY = TRAVEL[mode].body;
+      let p = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? [at.x, at.y] : null;
+      let startYaw = at?.yaw ?? null;
+      if (mode === "drive") {
+        const from = p || spawn().p;
+        const r = nearestRoad(from, p ? 60 : 400, startYaw ?? yaw);
+        if (!r) { BODY = TRAVEL[travel].body; hint("There's no road here to drive on. Drop the car on a street.", 4000); return false; }
+        p = r.p;
+        if (!at?.seamless || startYaw == null) startYaw = r.yaw;
+      } else if (p) p = nearestFree(p);
+      travel = mode;
+      speedNow = 0; lookYaw = 0;
       if (p) {
         pos[0] = p[0]; pos[1] = p[1];
-        yaw = at.yaw || 0; pitch = at.pitch || 0;
+        yaw = startYaw || 0; pitch = at?.pitch || 0;
       } else {
         const s = spawn();
         pos[0] = s.p[0]; pos[1] = s.p[1];
         yaw = s.yaw; pitch = 0;
       }
       controls.enabled = false;
-      camera.fov = 70;
+      camera.fov = TRAVEL[mode].fov;
       camera.updateProjectionMatrix();
+      rig.show(mode);
       w.on = true;
       h = ground(pos);
       frozen = false;
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();
-      $("v3-walk-label").textContent = "Stop walking";
+      $("v3-walk-label").textContent = TRAVEL[mode].stop;
+      document.querySelectorAll("#v3-modes button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
       minimap.show();
       if (!at?.seamless) {
         const touch = matchMedia("(pointer: coarse)").matches;
-        hint(touch ? "Left thumb to walk · right thumb to look around"
-          : "Click to look with the mouse · WASD or arrows to walk · Shift to run · Esc to stop", 8000);
+        hint(mode === "drive"
+          ? (touch ? "Left thumb: up to drive, down to brake, sideways to steer · right thumb to look"
+            : "W or ↑ to drive · S or ↓ to brake and reverse · A D or ← → to steer · Shift for speed · mouse to look · Esc to stop")
+          : touch ? `Left thumb to ${mode === "bike" ? "ride" : "walk"} · right thumb to look around`
+            : `Click to look with the mouse · WASD or arrows to ${mode === "bike" ? "ride" : "walk"} · Shift to ${mode === "bike" ? "speed up" : "run"} · Esc to stop`, 8000);
       }
       onChange();
+      return true;
     },
     // Jump straight to a position and heading (following someone else's walk).
     teleport(at) {
@@ -831,6 +930,10 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
       const p = onDeck ? [at.x, at.y] : nearestFree([at.x, at.y]) || [at.x, at.y];   // never inside a wall
       pos[0] = p[0]; pos[1] = p[1];
       yaw = at.yaw || 0; pitch = at.pitch || 0;
+      if (TRAVEL[at.travel] && at.travel !== travel) {
+        travel = at.travel; BODY = TRAVEL[travel].body; rig.show(travel);
+        camera.fov = TRAVEL[travel].fov; camera.updateProjectionMatrix();
+      }
       h = Number.isFinite(at.h) ? at.h : ground(pos);   // on a bridge deck too
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();
@@ -848,6 +951,8 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
       $("v3-stick").hidden = true;
       camera.fov = 50;
       camera.updateProjectionMatrix();
+      rig.visible = false;
+      document.querySelectorAll("#v3-modes button").forEach((b) => b.classList.remove("on"));
       camera.position.copy(overviewPos);
       controls.target.set(0, 0, 0);
       controls.enabled = true;
@@ -862,17 +967,42 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
       if (keys.has("KeyS") || keys.has("ArrowDown")) f -= 1;
       if (keys.has("KeyD") || keys.has("ArrowRight")) s += 1;
       if (keys.has("KeyA") || keys.has("ArrowLeft")) s -= 1;
-      let speed = keys.has("ShiftLeft") || keys.has("ShiftRight") ? RUN : WALK;
+      const T = TRAVEL[travel], fast = keys.has("ShiftLeft") || keys.has("ShiftRight");
+      let speed = fast ? T.fast : T.speed;
+      let stickF = 0, stickS = 0, stickMag = 0;
       if (stick.id !== null) {
-        const r = 50, mag = Math.min(1, Math.hypot(stick.dx, stick.dy) / r);
-        if (mag > 0.1) {
+        const r = 50;
+        stickMag = Math.min(1, Math.hypot(stick.dx, stick.dy) / r);
+        if (stickMag > 0.1) {
           const ang = Math.atan2(stick.dx, -stick.dy);
-          f = Math.cos(ang); s = Math.sin(ang);
-          speed = WALK + (RUN - WALK) * Math.max(0, (mag - 0.6) / 0.4);   // push further to run
+          stickF = Math.cos(ang); stickS = Math.sin(ang);
+          f = stickF; s = stickS;
+          speed = T.speed + (T.fast - T.speed) * Math.max(0, (stickMag - 0.6) / 0.4);   // push further to go faster
+        }
+      }
+      let moved = false;
+      if (travel === "drive" && !frozen) {
+        // A car: throttle and brake along the heading, steering that turns more with speed.
+        const throttle = stick.id !== null ? stickF * stickMag : f;
+        const steer = stick.id !== null ? stickS * stickMag : s;
+        const top = stick.id !== null ? speed : fast ? T.fast : T.speed;
+        if (throttle > 0) speedNow = speedNow < 0 ? Math.min(0, speedNow + 9 * dt) : Math.min(top, speedNow + 3.5 * throttle * dt);
+        else if (throttle < 0) speedNow = speedNow > 0.3 ? Math.max(0, speedNow - 9 * dt) : Math.max(-5, speedNow - 2.5 * dt);
+        else speedNow *= Math.max(0, 1 - 0.5 * dt);
+        if (Math.abs(speedNow) < 0.05 && !throttle) speedNow = 0;
+        if (speedNow > top + 0.5) speedNow -= 6 * dt;
+        yaw -= steer * 0.9 * Math.min(1, Math.abs(speedNow) / 5) * Math.sign(speedNow) * dt;
+        if (Math.abs(speedNow) > 1) lookYaw *= Math.max(0, 1 - 1.5 * dt);   // the view comes back to the road
+        const step = speedNow * dt;
+        if (step) {
+          const nx = pos[0] - Math.sin(yaw) * step, ny = pos[1] + Math.cos(yaw) * step;
+          const sh = onDrivable([nx, ny]) || neighbourAt([nx, ny]) ? surface([nx, ny]) : null;
+          if (sh !== null) { pos[0] = nx; pos[1] = ny; h = sh; moved = true; }
+          else speedNow = -speedNow * 0.2;                                    // bumped the kerb or a wall
         }
       }
       const len = Math.hypot(f, s);
-      if (len > 0 && !frozen) {
+      if (travel !== "drive" && len > 0 && !frozen) {
         f /= len; s /= len;
         // Facing direction on the ground: yaw 0 = north (+y local).
         const dx = (Math.sin(-yaw) * f + Math.cos(yaw) * s) * speed * dt;
@@ -882,13 +1012,16 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
           const s = surface([pos[0] + mx, pos[1] + my]);
           if (s !== null) { pos[0] += mx; pos[1] += my; h = s; break; }
         }
+        moved = true;
+      }
+      if (moved) {
         if (insideArea(pos, areaLocal)) { lastInside[0] = pos[0]; lastInside[1] = pos[1]; }
         else {
           const n = neighbourAt(pos);
           if (n) {
             frozen = true;
             const [lon, lat] = project.inverse(pos);
-            onCross(n.nb, { mode: "walk", lon, lat, yaw, pitch, seamless: true });
+            onCross(n.nb, { mode: "walk", travel, lon, lat, yaw, pitch, seamless: true });
           }
         }
       }
@@ -908,11 +1041,13 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
   };
 
   function place() {
-    camera.position.set(pos[0], EYE + h, -pos[1]);
-    camera.rotation.set(pitch, yaw, 0, "YXZ");
+    camera.position.set(pos[0], TRAVEL[travel].eye + h, -pos[1]);
+    camera.rotation.set(pitch, yaw + lookYaw, 0, "YXZ");
+    rig.update?.(travel, speedNow, lookYaw);
   }
   function turn(dx, dy, k) {
-    yaw -= dx * k;
+    if (travel === "drive") lookYaw = Math.max(-2.6, Math.min(2.6, lookYaw - dx * k));   // look round; the car keeps its heading
+    else yaw -= dx * k;
     pitch = Math.max(-1.4, Math.min(1.4, pitch - dy * k));
   }
 
@@ -972,6 +1107,77 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
   $("v3-walk").onclick = () => (w.on ? w.exit() : w.enter());
   $("v3-walk-label").textContent = "Walk";
   return w;
+}
+
+// ---------- the walk / bike / car icons ----------
+// Drag one onto the scene to start there; click one to start from the area's centre (or, while
+// it's in use, to stop).
+function setupTravelIcons() {
+  for (const btn of document.querySelectorAll("#v3-modes button")) {
+    btn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      const mode = btn.dataset.mode, x0 = e.clientX, y0 = e.clientY;
+      let ghost = null;
+      const move = (ev) => {
+        if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 6) {
+          ghost = btn.cloneNode(true);
+          ghost.removeAttribute("id");
+          ghost.className = "v3-ghost";
+          document.body.append(ghost);
+        }
+        if (ghost) { ghost.style.left = `${ev.clientX}px`; ghost.style.top = `${ev.clientY}px`; }
+      };
+      const up = (ev) => {
+        removeEventListener("pointermove", move);
+        removeEventListener("pointerup", up);
+        removeEventListener("pointercancel", up);
+        if (ghost) {
+          ghost.remove();
+          if (ev.type === "pointerup" && document.elementFromPoint(ev.clientX, ev.clientY)?.id === "v3-canvas") {
+            active?.startTravel?.(mode, ev.clientX, ev.clientY);
+          }
+        } else if (ev.type === "pointerup") active?.startTravel?.(mode);
+      };
+      addEventListener("pointermove", move);
+      addEventListener("pointerup", up);
+      addEventListener("pointercancel", up);
+    });
+  }
+}
+setupTravelIcons();
+
+// ---------- what you see of your bike or car ----------
+// Handlebars for cycling; a bonnet, dashboard and steering wheel for driving. Attached to the
+// camera (so they stay in view), turned back against looking round so they keep facing ahead.
+function makeRig() {
+  const rig = new THREE.Group();
+  const mat = (color) => new THREE.MeshLambertMaterial({ color });
+  const part = (geo, color, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat(color));
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz);
+    m.renderOrder = 10;
+    return m;
+  };
+  const bike = new THREE.Group();
+  bike.add(part(new THREE.CylinderGeometry(0.014, 0.014, 0.62, 8), "#2f3337", 0, -0.3, -0.5, 0, 0, Math.PI / 2));    // bar
+  for (const x of [-0.27, 0.27]) bike.add(part(new THREE.CylinderGeometry(0.02, 0.02, 0.11, 8), "#1b1c1e", x, -0.3, -0.5, 0, 0, Math.PI / 2));
+  bike.add(part(new THREE.CylinderGeometry(0.016, 0.016, 0.26, 8), "#b5382b", 0, -0.42, -0.55, 0.35));                 // stem
+  bike.add(part(new THREE.CylinderGeometry(0.02, 0.02, 0.7, 8), "#b5382b", 0, -0.8, -0.68, 0.3));                      // fork
+  bike.add(part(new THREE.TorusGeometry(0.33, 0.025, 6, 24), "#1b1c1e", 0, -1.12, -0.82, 0, Math.PI / 2));           // front wheel
+  bike.add(part(new THREE.BoxGeometry(0.06, 0.05, 0.05), "#f3efe2", 0, -0.37, -0.6));                                   // lamp
+  const car = new THREE.Group();
+  car.add(part(new THREE.BoxGeometry(1.75, 0.06, 1.7), "#7d1f22", 0, -0.62, -1.85, 0.1));                             // bonnet
+  car.add(part(new THREE.BoxGeometry(1.6, 0.18, 0.45), "#2a2b2e", 0, -0.5, -0.82, -0.25));                            // dashboard
+  car.add(part(new THREE.TorusGeometry(0.17, 0.022, 6, 24), "#1b1c1e", -0.36, -0.36, -0.62, -0.35));                 // steering wheel
+  car.add(part(new THREE.CylinderGeometry(0.02, 0.02, 0.25, 6), "#1b1c1e", -0.36, -0.44, -0.7, Math.PI / 2 - 0.35));
+  for (const x of [-1.05, 1.05]) car.add(part(new THREE.BoxGeometry(0.05, 1.1, 0.05), "#2a2b2e", x, 0.05, -1.0, -0.45)); // pillars
+  car.add(part(new THREE.BoxGeometry(2.2, 0.04, 0.04), "#2a2b2e", 0, 0.62, -0.8));                                   // roof edge
+  rig.add(bike, car);
+  rig.show = (mode) => { rig.visible = mode !== "walk"; bike.visible = mode === "bike"; car.visible = mode === "drive"; };
+  // Keep the bike or car facing ahead while the driver looks round; steer the wheel a little.
+  rig.update = (mode, speed, look) => { rig.rotation.set(0, -look, 0); };
+  return rig;
 }
 
 // ---------- minimap (walk mode) ----------

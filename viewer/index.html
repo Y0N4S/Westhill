@@ -216,6 +216,22 @@
   }
   #v3-logout:hover { color: var(--accent); }
   #v3-logout[hidden] { display: none; }
+  /* Walk / bike / car icons: drag one into the scene */
+  #v3-modes {
+    position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 8px;
+  }
+  #v3-modes[hidden] { display: none; }
+  #v3-modes button, .v3-ghost {
+    width: 52px; height: 52px; display: grid; place-items: center; padding: 0; cursor: grab; touch-action: none;
+    background: rgba(255, 255, 255, 0.95); color: var(--ink); border: 1px solid rgba(0, 0, 0, 0.12);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  }
+  #v3-modes button:hover { color: var(--accent); }
+  #v3-modes button.on { background: var(--accent); color: #fff; }
+  #v3-modes svg, .v3-ghost svg { width: 30px; height: 30px; }
+  .v3-ghost { position: fixed; z-index: 50; transform: translate(-50%, -100%); pointer-events: none; cursor: grabbing;
+    background: #fff; color: var(--accent); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3); }
+  @media (max-width: 600px) { #v3-modes button { width: 46px; height: 46px; } #v3-modes { top: auto; bottom: 90px; transform: none; } }
   #v3-mini {
     position: absolute; right: 14px; top: 60px; width: 170px; height: 170px; pointer-events: none;
     border: 2px solid #ffffff; border-radius: 50%; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
@@ -259,6 +275,17 @@
   <button id="v3-people" type="button" hidden>People <span id="v3-people-badge" class="badge" hidden></span></button>
   <button id="v3-logout" type="button" hidden>Log out</button>
   <canvas id="v3-mini" hidden aria-label="Minimap"></canvas>
+  <div id="v3-modes" hidden>
+    <button type="button" data-mode="walk" title="Walk: drag me onto the scene" aria-label="Walk (drag onto the scene)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="m9 21 2.5-6.5L14 17v4"/><path d="M11.5 14.5 12.5 9l3 3h3"/><path d="M12.5 9 9 10.5 7.5 14"/></svg>
+    </button>
+    <button type="button" data-mode="bike" title="Cycle: drag me onto the scene" aria-label="Cycle (drag onto the scene)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="16.5" r="3.5"/><circle cx="18.5" cy="16.5" r="3.5"/><path d="M5.5 16.5 9.5 9h6l3 7.5"/><path d="m9.5 9 3 7.5 3-7.5"/><path d="M8 6h3M15.5 9l-1-3h2"/></svg>
+    </button>
+    <button type="button" data-mode="drive" title="Drive: drag me onto a street" aria-label="Drive (drag onto a street)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16v-3.5L5.5 8h11L20 12l1 1v3z"/><path d="M6.5 8 8 12h8.5l-1.5-4"/><circle cx="7" cy="16.5" r="2"/><circle cx="17" cy="16.5" r="2"/></svg>
+    </button>
+  </div>
   <div id="v3-stick" hidden><div id="v3-knob"></div></div>
   <button id="v3-walk" type="button" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><circle cx="12" cy="4" r="2"/><path d="M12 7v7M8 22l4-8 4 8M7 11h10"/></svg>

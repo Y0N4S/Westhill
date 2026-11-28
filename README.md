@@ -16,6 +16,13 @@ is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to st
 to look on a phone. You can't walk through buildings; stepping across into a neighbouring area of the same city loads
 that area in turn.
 
+The **walk, bike and car icons** on the right of the 3D view start that activity where you drag one onto the scene
+(facing the way the camera looks), or from the area's centre when clicked; clicking the one in use stops. Cycling is
+faster (5 m/s, 9 with Shift) with handlebars in view. Driving puts you in a car on the nearest street (in the right-hand
+lane) and keeps to drivable roads: W or ↑ to accelerate (50 km/h, 90 with Shift), S or ↓ to brake and reverse, A/D or
+←/→ to steer (more with speed); the mouse looks round while the car keeps its heading. On a phone the left thumb is the
+throttle and steering. Bikes and cars carry on into neighbouring areas like walking.
+
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
 

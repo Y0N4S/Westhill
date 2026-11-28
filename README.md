@@ -11,13 +11,25 @@ Outside Canada, a city's neighbourhoods are loaded live from OpenStreetMap when 
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
 (cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, each built procedurally by type (see *Procedural buildings and infrastructure* below), with trees (dense in woods, scattered in parks, shrubs in scrub) and grass on lawns, meadows and parks, placed from the map's green areas (the map has no individual trees, so they are representative), with address pins at postal-code level.
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
-**Walk** switches to first person at eye height (1.7 m), starting at the area's centre (on the nearest street if one
+**Walk** switches to first person at eye height (1.7 m), keeping half a metre from walls, starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
 to look on a phone. You can't walk through buildings; stepping across into a neighbouring area of the same city loads
 that area in turn.
 
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
+
+## Search
+
+**Search** (top right, or press `/`) finds countries, regions, districts, cities and towns anywhere on the map as you
+type, and opens the one you pick. Places are found by any word of their name, with or without accents, and by their
+English name (München: Munich); bigger places come first (by population where Overture has it, else by size). The
+index is in `viewer/data/search/`, split by the first letters of each word so only a small file loads per search;
+rebuild it after the data changes:
+
+```powershell
+python -P scripts/build_search.py viewer
+```
 
 ## Procedural buildings and infrastructure
 

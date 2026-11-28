@@ -23,11 +23,31 @@
   #back[hidden] { display: none; }
   #here { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
   #topright { position: absolute; top: 14px; right: 54px; z-index: 5; display: flex; gap: 6px; }
-  #account, #people {
+  #account, #people, #search-open {
     padding: 6px 11px; font: inherit; font-size: 12.5px; position: relative;
     background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
   }
-  #account:hover, #people:hover { color: var(--accent); }
+  #account:hover, #people:hover, #search-open:hover { color: var(--accent); }
+  #search-open { display: flex; align-items: center; gap: 5px; }
+  #search-open svg { width: 14px; height: 14px; }
+
+  /* Place search */
+  #search {
+    position: absolute; top: 50px; right: 54px; z-index: 25; width: min(360px, calc(100vw - 28px));
+    background: #fff; border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18); color: var(--ink);
+  }
+  #search[hidden] { display: none; }
+  #search-input {
+    width: 100%; border: 0; border-bottom: 1px solid #e6e0d6; padding: 11px 12px; font: inherit; font-size: 15px; outline: none;
+  }
+  #search-results { list-style: none; margin: 0; padding: 0; max-height: min(60vh, 420px); overflow-y: auto; }
+  #search-results li { padding: 8px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 1px; }
+  #search-results li b { font-weight: 600; font-size: 14px; }
+  #search-results li span { font-size: 12px; color: var(--muted); }
+  #search-results li.on { background: #f6efe6; }
+  #search-results li.on b { color: var(--accent); }
+  #search-results li.note { cursor: default; color: var(--muted); font-size: 13px; }
+  @media (max-width: 600px) { #search { right: 14px; } }
   #account[hidden], #people[hidden], #v3-people[hidden] { display: none; }
   .badge {
     position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
@@ -211,8 +231,16 @@
   <h2 id="here">World</h2>
 </div>
 <div id="topright">
+  <button id="search-open" type="button" title="Search places (/)" aria-label="Search places">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
+    Search
+  </button>
   <button id="people" type="button" hidden>People <span id="people-badge" class="badge" hidden></span></button>
   <button id="account" type="button" hidden>Log out</button>
+</div>
+<div id="search" hidden>
+  <input id="search-input" type="search" placeholder="Search a city, region or country" autocomplete="off" spellcheck="false" aria-label="Search places">
+  <ul id="search-results"></ul>
 </div>
 <div id="tip"></div>
 <div id="loading">Loading…</div>

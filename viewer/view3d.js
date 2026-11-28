@@ -160,6 +160,16 @@ function makeProjection(area) {
 
 const polygonsOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []);
 
+function ringDist([x, y], ring) {
+  let best = Infinity;
+  for (let i = 1; i < ring.length; i++) {
+    const [ax, ay] = ring[i - 1], [bx, by] = ring[i];
+    const vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / l2));
+    best = Math.min(best, Math.hypot(ax + t * vx - x, ay + t * vy - y));
+  }
+  return best;
+}
 function ringBox(ring) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [x, y] of ring) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
@@ -693,8 +703,20 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
       }
     }
   });
-  const inBuilding = (p) => (grid.get(cellKey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL))) || [])
-    .some((i) => insideRing(p, footprints[i]));
+  // The walker has a body: it keeps BODY metres from every wall, so the camera (10 cm near plane)
+  // never comes close enough to cut through a wall and show the inside of a building.
+  const BODY = 0.45;
+  const inBuilding = (p) => {
+    const seen = new Set();
+    for (const dx of [-BODY, BODY]) for (const dy of [-BODY, BODY]) {
+      for (const i of grid.get(cellKey(Math.floor((p[0] + dx) / CELL), Math.floor((p[1] + dy) / CELL))) || []) {
+        if (seen.has(i)) continue;
+        seen.add(i);
+        if (insideRing(p, footprints[i]) || ringDist(p, footprints[i]) < BODY) return true;
+      }
+    }
+    return false;
+  };
   const free = (p) => insideArea(p, areaLocal) && !inBuilding(p);                 // in this area
   const neighbourAt = (p) => nbLocal.find((n) => insideArea(p, n.polys));
   // Where you stand: the ground (0) or a bridge deck. From the current height you can step to a
@@ -801,7 +823,9 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
     // Jump straight to a position and heading (following someone else's walk).
     teleport(at) {
       if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) return;
-      pos[0] = at.x; pos[1] = at.y;
+      const onDeck = Number.isFinite(at.h) && at.h - ground([at.x, at.y]) > 2.5;
+      const p = onDeck ? [at.x, at.y] : nearestFree([at.x, at.y]) || [at.x, at.y];   // never inside a wall
+      pos[0] = p[0]; pos[1] = p[1];
       yaw = at.yaw || 0; pitch = at.pitch || 0;
       h = Number.isFinite(at.h) ? at.h : ground(pos);   // on a bridge deck too
       lastInside[0] = pos[0]; lastInside[1] = pos[1];

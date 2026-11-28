@@ -125,6 +125,7 @@ function padding(extra = 0) {
     right: side + (narrow ? 0 : 40) + extra };
 }
 window.map = map; // handy for poking at the map from the browser console
+import("./search.js").then((m) => m.initSearch((hash) => { location.hash = hash; }));
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
 map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
 

@@ -23,7 +23,10 @@ are, where you're heading and how fast: a point ahead of you (further at speed, 
 radius grows with speed (about 450 m walking, 1 km driving), and chunks well behind are cleared (at most 56 kept).
 The fog sits at the edge of what's loaded; where the map under you isn't loaded yet you wait a moment ("Loading the
 map round you"). The area you opened keeps its own floor; chunks fill in round it, and each floor draws only its own
-roads and water. Navigation's Skip goes straight to the destination and the map loads there.
+roads and water. Navigation's Skip goes straight to the destination and the map loads there. To keep the game smooth,
+a chunk is built in small steps over many frames (the map picture, its upload to the graphics card, buildings 80 at a
+time, roads, plants), grown plants and their materials are shared by all chunks, plants far from the camera aren't
+touched as you move, and the minimap draws small copies of the chunk maps.
 
 The **walk, bike and car icons** on the right of the 3D view start that activity where you drag one onto the scene
 (facing the way the camera looks), or from the area's centre when clicked; clicking the one in use stops. Walking is

@@ -121,7 +121,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style });
+    await buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false; $("v3-modes").hidden = false; $("v3-where").hidden = !!nav;
     if (resume?.mode === "walk") {
@@ -503,8 +503,11 @@ const toLocalRing = (ring, project) => ring.map((c) => project(c));
 // floor (things are built once, by the floor they start in). stencil: this floor's stencil value.
 // clip: the floor's mask (water is cut to it). Returns what walking needs: footprints, decks,
 // roads, and the plants (for the wind).
-function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip = null, cell, inside, stencil, region, biome, seed,
-  buildings, roads, water, green, landuse, pois }) {
+// pause: when given (map chunks), awaited between the slow steps, so building a chunk is spread
+// over several frames instead of freezing one.
+async function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip = null, cell, inside, stencil, region, biome, seed,
+  buildings, roads, water, green, landuse, pois, pause = null }) {
+  const breathe = async (label) => { if (pause) await pause(label); };
   const [tx0, ty0, tx1, ty1] = texBounds;
   // Water: the floor mesh again, a little higher, cut to the water areas, so it lies exactly on the ground.
   const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
@@ -520,6 +523,7 @@ function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip 
     group.add(waterMesh);
   }
 
+  await breathe("after water + prep");
   // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
   // A building cut at tile edges comes in pieces: its style, colour and size come from the whole.
   const seen = new Set(), footprints = [], whole = new Map();
@@ -554,9 +558,10 @@ function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip 
   };
 
   const bld = buildingBuilder(), types = {};
-  let count = 0;
+  let count = 0, done = 0;
   for (const { f, poly, local } of pieces) {
     if (count >= MAX_BUILDINGS) break;
+    if (pause && ++done % 80 === 0) await pause("80 buildings");
     const top = Number(f.properties.render_height) || 8;
     const bottom = Number(f.properties.render_min_height) || 0;
     if (top <= bottom) continue;
@@ -576,6 +581,7 @@ function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip 
   }
   if (!bld.empty) group.add(new THREE.Mesh(keep(bld.geometry()), keep(buildingMaterial())));
 
+  await breathe("after buildings");
   // Infrastructure: roads, bridges, railways and water (local metres).
   const lines = [];
   for (const f of roads) {
@@ -596,15 +602,16 @@ function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip 
     }
   });
   const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
-  const infra = buildInfrastructure({ lines, inside, ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding, stencil,
+  const infra = await buildInfrastructure({ pause, lines, inside, ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding, stencil,
     inWater: (p) => waterPolys.some((poly) => { const b = poly.box ??= ringBox(poly[0]);
       return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && insideRing(p, poly[0]) && !poly.slice(1).some((r) => insideRing(p, r)); }) });
   group.add(infra.group);
   keep(infra);
   // Bridge pillars are obstacles when walking underneath.
   for (const [x, y] of infra.pillars) footprints.push([[x - 0.7, y - 0.7], [x + 0.7, y - 0.7], [x + 0.7, y + 0.7], [x - 0.7, y + 0.7], [x - 0.7, y - 0.7]]);
+  await breathe("after infra");
   // Trees and grass in the green areas; tree trunks are obstacles when walking.
-  const nature = buildNature({
+  const nature = await buildNature({ pause,
     areas: green.map((f) => ({ kind: greenKind(f.properties),
       polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
     buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2, way: l.way })),
@@ -620,7 +627,7 @@ function buildContent({ group, keep, project, ground, floorGeo, texBounds, clip 
   return { footprints, lines, decks, pillars: infra.pillars, roadLines, drivable, nature, types, waterPolys };
 }
 
-function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style }) {
+async function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style }) {
   const project = makeProjection(area);
   // Ground height (m) at a local point, relative to the ground at the middle of the area.
   const [cw, cs, ce, cn] = area.properties.bbox;
@@ -703,7 +710,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   const biome = biomeOf(region.id, [(cw + ce) / 2, (cs + cn) / 2]);
   const homeGroup = new THREE.Group();
   scene.add(homeGroup);
-  const content = buildContent({ group: homeGroup, keep, project, ground, floorGeo, texBounds: [tx0, ty0, tx1, ty1], clip: floorMask.image,
+  const content = await buildContent({ group: homeGroup, keep, project, ground, floorGeo, texBounds: [tx0, ty0, tx1, ty1], clip: floorMask.image,
     cell, inside: (pt) => insideArea(pt, areaLocal), stencil: 1, region, biome,
     seed: Math.floor(Math.abs(cw * 1e5 + cs * 3e5 + ce * 7e5 + cn * 11e5)), buildings, roads, water, green, landuse, pois });
   const { footprints, lines, decks, roadLines, drivable, nature } = content;
@@ -744,7 +751,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   world.add("home", { contains: (p) => insideArea(p, areaLocal), heightAt: floorGrid.heightAt, rings: footprints, roads: drivable, decks });
   const walk = makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal, roadLines, overviewPos,
     minimap, onChange, project, onCross });
-  const streamer = makeStreamer({ scene, world, project, style, base, region, biome, areaLocal, minimap, elevation,
+  const streamer = makeStreamer({ scene, renderer, world, project, style, base, region, biome, areaLocal, minimap, elevation,
     onReady: () => walk.resettle() });
   disposables.push(streamer);
   active.world = world;
@@ -912,7 +919,9 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
 // the radius grows with speed; chunks well behind you are cleared. The area you opened keeps its
 // own floor; chunks fill in round it.
 const CHUNK = 320, CHUNK_PX = 1024, MAX_CHUNKS = 56;
-function makeStreamer({ scene, world, project, style, base, region, biome, areaLocal, minimap, elevation, onReady }) {
+function makeStreamer({ scene, renderer, world, project, style, base, region, biome, areaLocal, minimap, elevation, onReady }) {
+  // Wait for the next frame to be drawn, then go on: each step of a chunk gets its own frame.
+  const pause = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
   const chunks = new Map();          // "i,j" -> { state: "loading" | "ready" | "empty" | "failed", ... }
   const stencils = Array.from({ length: 250 }, (_, i) => i + 2);   // 1 is the area's floor
   let map = null, box = null, busy = false, last = null;
@@ -952,6 +961,7 @@ function makeStreamer({ scene, world, project, style, base, region, biome, areaL
     const m = 0.002;
     const [data, terrain] = await Promise.all([shot(w, s, e, n), loadTerrain([w - m, s - m, e + m, n + m])]);
     if (chunks.get(key) !== entry) return;                                      // dropped while loading
+    await pause();
     const disposables = [];
     const keep = (x) => { disposables.push(x); return x; };
     const elev = terrain.flat ? elevation : ([x, y]) => { const [lon, lat] = project.inverse([x, y]); return terrain.sample(lon, lat) - base; };
@@ -966,14 +976,19 @@ function makeStreamer({ scene, world, project, style, base, region, biome, areaL
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.mipmaps = mipChain(data.canvas);
     texture.generateMipmaps = false;
+    await pause();
+    renderer.initTexture(texture);                     // send it to the GPU now, not on the first frame it shows
+    await pause();
     const stencil = stencils.shift() ?? 2;
     const group = new THREE.Group();
     const floor = new THREE.Mesh(floorGeo, keep(new THREE.MeshLambertMaterial({ map: texture, color: new THREE.Color(1.25, 1.25, 1.25),
       alphaMap: mask, alphaTest: 0.5, stencilWrite: true, stencilRef: stencil, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp })));
     floor.renderOrder = 0;
     group.add(floor);
-    const content = buildContent({ group, keep, project, ground, floorGeo, texBounds: [tx0, ty0, tx1, ty1], clip: mask.image, cell, inside, stencil,
-      region, biome, seed: (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) >>> 0, ...data });
+    const content = await buildContent({ group, keep, project, ground, floorGeo, texBounds: [tx0, ty0, tx1, ty1], clip: mask.image, cell, inside, stencil,
+      region, biome, seed: (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) >>> 0, ...data, pause });
+    if (chunks.get(key) !== entry) { stencils.push(stencil); disposables.forEach((d) => d.dispose()); return; }
+    await pause();
     scene.add(group);
     world.add(key, { contains: inside, heightAt: floorGrid.heightAt, rings: content.footprints, roads: content.drivable, decks: content.decks });
     minimap.addChunk(key, data.canvas, [tx0, ty0, tx1, ty1], content.footprints);
@@ -1071,6 +1086,7 @@ function makeWorld(fallbackGround) {
   const FC = 20, RC = 25;
   const parts = new Map();                         // id -> { contains, heightAt, decks, cells }
   const fGrid = new Map(), rGrid = new Map();     // cell -> [{ ring, id }] / [{ a, b, half, id }]
+  let deckCache = null;
   const put = (grid, key, item, cells) => { let a = grid.get(key); if (!a) grid.set(key, a = []); a.push(item); cells.push([grid, key]); };
   const world = {
     streaming: false,
@@ -1090,6 +1106,7 @@ function makeWorld(fallbackGround) {
         }
       }
       parts.set(id, { contains, heightAt, decks, segs, cells });
+      deckCache = null;
     },
     remove(id) {
       const part = parts.get(id);
@@ -1103,6 +1120,7 @@ function makeWorld(fallbackGround) {
         if (left.length) grid.set(key, left); else grid.delete(key);
       }
       parts.delete(id);
+      deckCache = null;
     },
     has: (id) => parts.has(id),
     ringsNear([x, y], r = 0) {
@@ -1114,7 +1132,10 @@ function makeWorld(fallbackGround) {
     },
     segsNear: ([x, y]) => rGrid.get(`${Math.floor(x / RC)},${Math.floor(y / RC)}`) || [],
     *allSegs() { for (const p of parts.values()) yield* p.segs; },
-    decks() { const out = []; for (const p of parts.values()) out.push(...p.decks); return out; },
+    decks() {                                       // cached until a part comes or goes
+      if (!deckCache) { deckCache = []; for (const p of parts.values()) deckCache.push(...p.decks); }
+      return deckCache;
+    },
     // The part a point belongs to, if loaded.
     partAt(p) { for (const part of parts.values()) if (part.contains(p)) return part; return null; },
     walkable: (p) => !!world.partAt(p),
@@ -1852,7 +1873,13 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
     addChunk(id, image, [x0, y0, x1, y1], rings) {
       const bld = new Path2D();
       for (const ring of rings) ringTo(bld, ring);
-      chunkMaps.set(id, { image, box: [x0, y0, x1, y1], bld });
+      // A small copy of the chunk's map is plenty for the minimap, and quick to draw every frame.
+      const thumb = document.createElement("canvas");
+      thumb.width = thumb.height = 256;
+      const g = thumb.getContext("2d");
+      g.imageSmoothingQuality = "high";
+      g.drawImage(image, 0, 0, 256, 256);
+      chunkMaps.set(id, { image: thumb, box: [x0, y0, x1, y1], bld });
       last = "";
     },
     removeChunk(id) { chunkMaps.delete(id); last = ""; },

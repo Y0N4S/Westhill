@@ -37,6 +37,19 @@ const MAX = { tree: 15000, shrub: 6000, grass: 60000, flower: 8000 };
 const NEAR = 110;          // plants within this distance (m) of the camera are drawn in full
 const VARIANTS = 3;        // grown versions per species
 
+// Grown plants, grass and flower shapes and their wind materials are shared by every area and
+// map chunk (growing them is the slow part): made once, kept for as long as the page is open.
+const shared = { species: new Map(), time: { uTime: { value: 0 } }, solid: null, twoSided: null, grass: null, flowers: null };
+function sharedParts() {
+  if (!shared.solid) {
+    shared.solid = windMaterial({}, shared.time);
+    shared.twoSided = windMaterial({ side: THREE.DoubleSide }, shared.time);
+    shared.grass = [grassClump(9, 7), grassClump(12, 11, 1.3), grassClump(7, 13, 0.8)];
+    shared.flowers = ["#f2d64b", "#f4f1ea", "#b07acb", "#d9534f", "#f29b38"].map((c, i) => flowerClump(c, 31 + i));
+  }
+  return shared;
+}
+
 // Biomes: species mixes (weights) for forests, parks and streets, shrubs, the grass colour and
 // the share of streets with sidewalks that are lined with trees.
 export const BIOMES = {
@@ -131,7 +144,9 @@ const ringBox = (r) => r.reduce((b, [x, y]) => [Math.min(b[0], x), Math.min(b[1]
 // (way: the road's type from classify3d.js). water: polygons. inside(p): in the area.
 // ground(p): height. seed: per area. biome: a BIOMES key.
 // Returns { group, trunks: [[x, y]...] (for walking collisions), update(camera, time), dispose }.
-export function buildNature({ areas, buildings, roads, water, inside, ground, seed, biome = "temperate" }) {
+// pause: when given, awaited now and then, so a map chunk's plants are placed over several frames.
+export async function buildNature({ areas, buildings, roads, water, inside, ground, seed, biome = "temperate", pause = null }) {
+  let work = 0;
   const group = new THREE.Group();
   const disposables = [];
   const random = rng(seed);
@@ -171,6 +186,7 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
   // spots: { p, species } per plant.
   const spots = { tree: [], shrub: [], grass: [], flower: [] };
   for (const { a, n, mix } of plans) {
+    if (pause && ++work % 15 === 0) await pause();
     for (const poly of a.polys) {
       const [x0, y0, x1, y1] = ringBox(poly[0]);
       const share = (ringArea(poly[0]) || 1) / (a.polys.reduce((s, p) => s + ringArea(p[0]), 0) || 1);
@@ -210,14 +226,12 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
     }
   }
 
+  if (pause) await pause();
   // ---- trees and shrubs: grown per species, instanced; near ones in full ----
-  const time = { uTime: { value: 0 } };
-  const solid = windMaterial({}, time), twoSided = windMaterial({ side: THREE.DoubleSide }, time);
-  disposables.push(solid, twoSided);
-  const grown = new Map();
+  const { solid, twoSided, time } = sharedParts();
   const variantsOf = (species) => {
-    if (!grown.has(species)) grown.set(species, growSpecies(species, VARIANTS, seed % 100000));
-    return grown.get(species);
+    if (!shared.species.has(species)) shared.species.set(species, growSpecies(species, VARIANTS, 7));
+    return shared.species.get(species);
   };
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), color = new THREE.Color();
   const bySet = new Map();      // species/variant -> { geo, items: [{ x, y, m, tint }] }
@@ -236,7 +250,6 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
   for (const { geo, items } of bySet.values()) {
     const make = (g) => {
       if (!g) return null;
-      disposables.push(g);
       const mesh = new THREE.InstancedMesh(g, solid, items.length);
       mesh.count = 0;
       mesh.frustumCulled = false;
@@ -246,10 +259,20 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
     };
     sets.push({ items, hi: make(geo.hi), lo: make(geo.lo) });
   }
-  // Near ones in full, far ones simple (plants without a simple version always in full).
-  let last = null;
+  // Near ones in full, far ones simple (plants without a simple version always in full). Plants
+  // all far from the camera, and already drawn simple, are left as they are (no work at all).
+  let last = null, nearAny = true;
+  const all = sets.flatMap((s) => s.items);
+  const box = all.length ? all.reduce((b, it) => [Math.min(b[0], it.x), Math.min(b[1], it.y), Math.max(b[2], it.x), Math.max(b[3], it.y)],
+    [Infinity, Infinity, -Infinity, -Infinity]) : null;
   function refresh(cam) {
     const reach = NEAR + Math.max(0, cam.y - 2) * 0.5;
+    if (box) {
+      const dx = Math.max(box[0] - cam.x, 0, cam.x - box[2]), dy = Math.max(box[1] + cam.z, 0, -cam.z - box[3]);
+      const near = Math.hypot(dx, dy) < reach + 10;
+      if (!near && !nearAny) return;
+      nearAny = near;
+    }
     for (const s of sets) {
       let h = 0, l = 0;
       for (const it of s.items) {
@@ -265,9 +288,9 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
     }
   }
 
+  if (pause) await pause();
   // ---- grass and flowers: a few clump shapes, tinted per clump ----
   const clumps = (list, geos, mat, tintOf, sizeOf) => {
-    geos.forEach((g) => disposables.push(g));
     if (!list.length) return;
     const groups = geos.map(() => []);
     for (const s of list) groups[Math.floor(random() * geos.length)].push(s);
@@ -287,9 +310,9 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
     });
   };
   const grassColor = new THREE.Color(B.grass);
-  clumps(spots.grass, [grassClump(9, 7), grassClump(12, 11, 1.3), grassClump(7, 13, 0.8)], twoSided,
+  clumps(spots.grass, shared.grass, twoSided,
     () => color.copy(grassColor).offsetHSL((random() - 0.5) * 0.05, (random() - 0.5) * 0.1, (random() - 0.5) * 0.08), () => 0.8 + random() * 0.9);
-  clumps(spots.flower, ["#f2d64b", "#f4f1ea", "#b07acb", "#d9534f", "#f29b38"].map((c, i) => flowerClump(c, 31 + i)), twoSided,
+  clumps(spots.flower, shared.flowers, twoSided,
     null, () => 0.9 + random() * 0.5);
 
   return {
@@ -299,9 +322,10 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
     update(camera, t) {
       time.uTime.value = t;
       const c = camera.position;
-      if (!last || Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z) > 6) { refresh(c); last = c.clone(); }
+      if (!last || Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z) > 8) { refresh(c); last = c.clone(); }
     },
-    dispose: () => disposables.forEach((d) => d.dispose()),
+    // The shapes and materials are shared; only this area's instance lists are freed.
+    dispose: () => { disposables.forEach((d) => d.dispose()); group.traverse((o) => { if (o.isInstancedMesh) o.dispose(); }); },
   };
 }
 

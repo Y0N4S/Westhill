@@ -30,8 +30,10 @@ const STREETS = new Set(["primary", "secondary", "tertiary", "minor"]);
 // centre lines. Returns { group, decks, pillars, dispose }; each line gets its `way` type.
 // stencil: the stencil value of the floor these ground pieces belong to (each floor has its own,
 // so pieces of one area or map chunk never draw on another's ground).
-export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6, americas = false, blocked = () => false,
-  inWater = () => false, stencil = 1 }) {
+// pause: when given, awaited now and then, so a map chunk's roads are built over several frames.
+export async function buildInfrastructure({ lines, inside, ground = () => 0, step = 6, americas = false, blocked = () => false,
+  inWater = () => false, stencil = 1, pause = null }) {
+  let work = 0;
   const group = new THREE.Group();
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
@@ -53,6 +55,7 @@ export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6,
   const kit = new Builder();              // street furniture, barriers, sleepers, rails (solid, lit)
   const lights = [];                      // { x, y, h, angle, style }
   for (const l of ways) {
+    if (pause && ++work % 40 === 0) await pause();
     const w = l.way, lift = LIFT[w.id] ?? 0.05;
     const pts = resample(l.pts, step);
     if (w.rail) { railway(add, kit, pts, w, onGround(lift), inside); continue; }
@@ -103,6 +106,7 @@ export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6,
       }
     }
   }
+  if (pause) await pause();
   // Zebra crossings where footpaths cross streets.
   for (const z of crossings(ways.filter((l) => l.way.path && l.way.id !== "steps"), roads.filter((l) => STREETS.has(l.way.id)))) {
     if (inside(z.p)) add(WHITE, zebra(z, onGround((LIFT[z.road.id] ?? 0.05) + 0.014)));
@@ -118,6 +122,7 @@ export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6,
   }
   addLights(group, keep, lights);
 
+  if (pause) await pause();
   // ---- bridges ----
   // What passes under a bridge sets how high it must be there: water, or a road, railway or path
   // crossing below (not one carrying on from the bridge's own ends).

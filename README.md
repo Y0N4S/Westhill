@@ -29,6 +29,11 @@ phone) to look round the vehicle, scroll to bring the camera closer or further; 
 off, and pulls in where a building stands in the way. On a phone the left thumb is throttle and steering. Bikes and
 cars carry on into neighbouring areas like walking.
 
+The **gear** under the three icons opens the control settings, which apply at once and are kept in the browser: mouse
+and touch look sensitivity, inverted up/down look, walking speed, cycling and driving top speeds (shown in km/h),
+steering sensitivity, camera distance and how tightly it follows (bike and car), field of view when walking, and the
+minimap on or off; **Reset to defaults** puts them back.
+
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
 

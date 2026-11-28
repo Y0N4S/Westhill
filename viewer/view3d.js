@@ -34,6 +34,31 @@ const TRAVEL = {
 };
 const $ = (id) => document.getElementById(id);
 
+// ---------- control settings (the gear button; saved in this browser) ----------
+const kmh = (ms) => `${Math.round(ms * 3.6)} km/h`;
+const SETTINGS = [
+  { key: "look", label: "Mouse look sensitivity", min: 0.2, max: 3, step: 0.1, def: 1, show: (x) => `${x.toFixed(1)}×` },
+  { key: "touchLook", label: "Touch look sensitivity", min: 0.2, max: 3, step: 0.1, def: 1, show: (x) => `${x.toFixed(1)}×` },
+  { key: "invertY", label: "Invert up and down when looking", toggle: true, def: false },
+  { key: "walk", label: "Walking speed", min: 0.5, max: 2.5, step: 0.1, def: 1, show: (x) => `${kmh(WALK * x)} (run ${kmh(RUN * x)})` },
+  { key: "bike", label: "Cycling top speed", min: 0.5, max: 2, step: 0.1, def: 1, show: (x) => `${kmh(6 * x)} (Shift ${kmh(10 * x)})` },
+  { key: "drive", label: "Driving top speed", min: 0.4, max: 2.5, step: 0.1, def: 1, show: (x) => `${kmh(14 * x)} (Shift ${kmh(25 * x)})` },
+  { key: "steer", label: "Steering sensitivity (bike and car)", min: 0.4, max: 2, step: 0.1, def: 1, show: (x) => `${x.toFixed(1)}×` },
+  { key: "camDist", label: "Camera distance (bike and car)", min: 0.5, max: 2.5, step: 0.1, def: 1, show: (x) => `${x.toFixed(1)}×` },
+  { key: "camSmooth", label: "Camera follow", min: 0.3, max: 2, step: 0.1, def: 1, show: (x) => (x < 0.8 ? "loose" : x > 1.3 ? "tight" : "normal") },
+  { key: "fov", label: "Field of view (walking)", min: 50, max: 100, step: 1, def: 70, show: (x) => `${x}°` },
+  { key: "minimap", label: "Show the minimap", toggle: true, def: true },
+];
+const settings = Object.fromEntries(SETTINGS.map((d) => [d.key, d.def]));
+try { Object.assign(settings, JSON.parse(localStorage.getItem("v3-settings") || "{}")); } catch { /* defaults */ }
+const saveSettings = () => { try { localStorage.setItem("v3-settings", JSON.stringify(settings)); } catch { /* private mode */ } };
+// A way of travel with the speed, steering and camera settings applied.
+function tuned(mode) {
+  const T = TRAVEL[mode], k = settings[mode] ?? 1;
+  return { ...T, speed: T.speed * k, fast: T.fast * k, power: (T.power ?? 0) * Math.sqrt(k), steer: (T.steer ?? 0) * settings.steer,
+    dist: (T.dist ?? 0) * settings.camDist, fov: mode === "walk" ? settings.fov : T.fov };
+}
+
 let active = null;     // { dispose, walk, ... } while the 3D view is open
 let loadToken = null;  // the area being built; a newer open3D() or close3D() cancels it
 
@@ -883,6 +908,13 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
     yaw: () => yaw,
     travel: () => travel,
     speed: () => speedNow,
+    // Settings changed: field of view and minimap now; speeds and the rest apply as you go.
+    retune() {
+      if (!w.on) return;
+      camera.fov = tuned(travel).fov;
+      camera.updateProjectionMatrix();
+      if (settings.minimap) minimap.show(); else minimap.hide();
+    },
     state: () => ({ mode: "walk", travel, x: Math.round(pos[0] * 10) / 10, y: Math.round(pos[1] * 10) / 10,
       yaw: Math.round(yaw * 1000) / 1000, pitch: Math.round(pitch * 1000) / 1000, h: Math.round(h * 100) / 100 }),
     // at: a saved walk state to continue from (or a dropped spot); otherwise start at the area's
@@ -915,7 +947,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
         yaw = s.yaw; pitch = 0;
       }
       controls.enabled = false;
-      camera.fov = TRAVEL[mode].fov;
+      camera.fov = tuned(mode).fov;
       camera.updateProjectionMatrix();
       vehicles.show(mode === "walk" ? null : mode);
       steerNow = leanNow = pitchNow = accelNow = 0; orbitYaw = orbitPitch = 0; camDist = null; snapCam = true;
@@ -926,7 +958,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       place();
       $("v3-walk-label").textContent = TRAVEL[mode].stop;
       document.querySelectorAll("#v3-modes button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
-      minimap.show();
+      if (settings.minimap) minimap.show(); else minimap.hide();
       if (!at?.seamless) {
         const touch = matchMedia("(pointer: coarse)").matches;
         const verb = mode === "drive" ? "drive" : "pedal";
@@ -948,7 +980,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       yaw = at.yaw || 0; pitch = at.pitch || 0;
       if (TRAVEL[at.travel] && at.travel !== travel) {
         travel = at.travel; BODY = TRAVEL[travel].body; vehicles.show(travel === "walk" ? null : travel); snapCam = true;
-        camera.fov = TRAVEL[travel].fov; camera.updateProjectionMatrix();
+        camera.fov = tuned(travel).fov; camera.updateProjectionMatrix();
       }
       h = Number.isFinite(at.h) ? at.h : ground(pos);   // on a bridge deck too
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
@@ -983,7 +1015,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       if (keys.has("KeyS") || keys.has("ArrowDown")) f -= 1;
       if (keys.has("KeyD") || keys.has("ArrowRight")) s += 1;
       if (keys.has("KeyA") || keys.has("ArrowLeft")) s -= 1;
-      const T = TRAVEL[travel], fast = keys.has("ShiftLeft") || keys.has("ShiftRight");
+      const T = tuned(travel), fast = keys.has("ShiftLeft") || keys.has("ShiftRight");
       let speed = fast ? T.fast : T.speed;
       let stickF = 0, stickS = 0, stickMag = 0;
       if (stick.id !== null) {
@@ -1127,7 +1159,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       camera.rotation.set(pitch, yaw + lookYaw, 0, "YXZ");
       return;
     }
-    const T = TRAVEL[travel], dt = Math.min(lastDt, 0.1);
+    const T = tuned(travel), dt = Math.min(lastDt, 0.1);
     vehicles.update({ x: pos[0], y: pos[1], h, yaw, dist: distRun, steer: steerNow, lean: leanNow, roll: leanNow, pitch: pitchNow });
     // The orbit swings back behind when moving and left alone for a moment.
     orbitIdle += dt;
@@ -1151,10 +1183,12 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
     const g = ground([camWant.x, -camWant.z]);
     if (camWant.y < g + 0.6) camWant.y = g + 0.6;                       // never under the ground
     if (snapCam) { camera.position.copy(camWant); snapCam = false; }
-    else camera.position.lerp(camWant, 1 - Math.exp(-dt * 7));
+    else camera.position.lerp(camWant, 1 - Math.exp(-dt * 7 * settings.camSmooth));
     camera.lookAt(camTarget);
   }
-  function turn(dx, dy, k) {
+  function turn(dx, dy, k, touch = false) {
+    k *= touch ? settings.touchLook : settings.look;
+    if (settings.invertY) dy = -dy;
     if (travel !== "walk") {                                              // orbit round the bike or car
       orbitYaw -= dx * k;
       orbitPitch = Math.max(-0.3, Math.min(1.0, orbitPitch + dy * k));
@@ -1167,8 +1201,8 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
   // Scroll to bring the camera closer or further (bike and car).
   const onWheel = (e) => {
     if (!w.on || travel === "walk") return;
-    const T = TRAVEL[travel];
-    camDist = Math.max(2.5, Math.min(25, (camDist ?? T.dist) * (e.deltaY > 0 ? 1.12 : 0.89)));
+    const T = tuned(travel);
+    camDist = Math.max(2.5, Math.min(40, (camDist ?? T.dist) * (e.deltaY > 0 ? 1.12 : 0.89)));
     e.preventDefault();
   };
   canvas.addEventListener("wheel", onWheel, { passive: false });
@@ -1206,7 +1240,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       const m = Math.hypot(stick.dx, stick.dy), k = m > 50 ? 50 / m : 1;
       $("v3-knob").style.transform = `translate(calc(-50% + ${stick.dx * k}px), calc(-50% + ${stick.dy * k}px))`;
     } else if (e.pointerId === look.id) {
-      turn(e.clientX - look.x, e.clientY - look.y, 0.005);
+      turn(e.clientX - look.x, e.clientY - look.y, 0.005, true);
       look.x = e.clientX; look.y = e.clientY;
     } else if (mouse.down && document.pointerLockElement !== canvas && e.pointerType === "mouse") {
       turn(e.clientX - mouse.x, e.clientY - mouse.y, 0.004);
@@ -1235,7 +1269,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
 // Drag one onto the scene to start there; click one to start from the area's centre (or, while
 // it's in use, to stop).
 function setupTravelIcons() {
-  for (const btn of document.querySelectorAll("#v3-modes button")) {
+  for (const btn of document.querySelectorAll("#v3-modes button[data-mode]")) {
     btn.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       const mode = btn.dataset.mode, x0 = e.clientX, y0 = e.clientY;
@@ -1267,6 +1301,46 @@ function setupTravelIcons() {
   }
 }
 setupTravelIcons();
+
+// The settings panel, built from SETTINGS: sliders and switches that apply at once.
+function setupSettings() {
+  const panel = $("v3-settings"), list = $("v3-settings-list");
+  if (!panel) return;
+  const rows = SETTINGS.map((d) => {
+    const row = document.createElement("label");
+    row.className = d.toggle ? "toggle" : "";
+    const name = document.createElement("span");
+    name.textContent = d.label;
+    const input = document.createElement("input");
+    input.type = d.toggle ? "checkbox" : "range";
+    if (!d.toggle) Object.assign(input, { min: d.min, max: d.max, step: d.step });
+    const value = document.createElement("output");
+    const sync = () => {
+      if (d.toggle) input.checked = !!settings[d.key];
+      else { input.value = settings[d.key]; value.textContent = d.show(+settings[d.key]); }
+    };
+    input.addEventListener("input", () => {
+      settings[d.key] = d.toggle ? input.checked : +input.value;
+      if (!d.toggle) value.textContent = d.show(settings[d.key]);
+      saveSettings();
+      active?.walk?.retune?.();
+    });
+    if (d.toggle) row.append(input, name); else row.append(name, value, input);
+    list.append(row);
+    return sync;
+  });
+  const syncAll = () => rows.forEach((f) => f());
+  syncAll();
+  $("v3-settings-open").onclick = () => { panel.hidden = !panel.hidden; if (!panel.hidden) syncAll(); };
+  $("v3-settings-close").onclick = () => { panel.hidden = true; };
+  $("v3-settings-reset").onclick = () => {
+    for (const d of SETTINGS) settings[d.key] = d.def;
+    saveSettings();
+    syncAll();
+    active?.walk?.retune?.();
+  };
+}
+setupSettings();
 
 // ---------- minimap (walk mode) ----------
 // Map of the 100 m around the walker (the area's floor map, outline and buildings) that turns

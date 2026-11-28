@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"ceplje","name":"Čeplje","level":null,"bbox":[15.04252,45.53768,15.04796,45.54108]},"geometry":{"type":"Polygon","coordinates":[[[15.0478,45.53768],[15.04796,45.54103],[15.04285,45.54108],[15.04252,45.53778],[15.0478,45.53768]]]}}]}

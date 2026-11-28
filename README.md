@@ -1,19 +1,23 @@
-# Canada Map Explorer
+# World Map Explorer
 
-A drill-down map of Canada: **Canada → province → city → neighbourhood → postal code**.
+A drill-down map of the world: **world → country → region → city → neighbourhood**, and in Canada on down to
+**postal code**.
 Every level is a clickable shape. Hover to highlight, click to zoom in and center, Esc or the trail at the top to go back up.
 Only the selected area and the parts it is made of are shown; everything else is cleared.
-Province, city and neighbourhood choices are drawn purely from the extracted shapes. Once you pick a neighbourhood
-(or a town without neighbourhoods), its street map appears, cut to that area, with its postal codes on top.
+Country, region and city choices are drawn purely from the extracted shapes. Once you pick a neighbourhood
+(or a town without neighbourhoods), its street map appears, cut to that area (with its postal codes on top in Canada).
+Outside Canada, a city's neighbourhoods are loaded live from OpenStreetMap when the city opens.
 
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
 (cut to the area's shape) and its buildings stand at their mapped heights, with address pins at postal-code level.
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
 **Walk** switches to first person at eye height (1.7 m), starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
-to look on a phone. You stay inside the area and can't walk through buildings.
+to look on a phone. You can't walk through buildings; stepping across into a neighbouring area of the same city loads
+that area in turn.
 
-All shapes are extracted from OpenStreetMap and stored as plain GeoJSON in [`viewer/shapes/`](viewer/shapes).
+All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
+[`viewer/shapes/`](viewer/shapes).
 
 ## Run it
 
@@ -30,17 +34,20 @@ Then open http://localhost:8080/. Opening `viewer/index.html` directly from disk
 Every push to `main` publishes `viewer/` to GitHub Pages
 (see [`.github/workflows/pages.yml`](.github/workflows/pages.yml)): https://y0n4s.github.io/Westhill/
 
-The street map at the postal-code level comes from local tiles in `viewer/tiles/canada.pmtiles` if they exist. Otherwise it's loaded online from [OpenFreeMap](https://openfreemap.org).
+The street map comes from local tiles in `viewer/tiles/canada.pmtiles` if they exist. (Canada only, so outside Canada no street map shows when they're used). Otherwise it's loaded online from [OpenFreeMap](https://openfreemap.org).
 
 ## Shapes
 
 | Level | File | Source |
 |---|---|---|
-| Canada | `shapes/canada.geojson` | Union of the provinces |
-| Provinces | `shapes/provinces.geojson` | OSM `boundary=administrative`, `admin_level=4` |
-| Cities | `shapes/cities/<PROV>.geojson` | The admin boundary named like the city/town/village inside it (any admin level), plus other municipalities (`admin_level=8`) |
-| Neighbourhoods | `shapes/neighbourhoods/<PROV>/<city>.geojson` | Finer admin boundaries inside a city where they exist. Otherwise, approximate tiles around OSM neighbourhood points. "Rest of …" covers gaps between official districts. |
-| Postal codes | `shapes/postcodes/<PROV>/<city>.geojson` | **Approximate**: the area nearest each postal code's mapped addresses, clipped to its neighbourhood (Canada Post boundaries aren't open data) |
+| Countries | `shapes/world/countries.geojson` | [Overture Maps](https://overturemaps.org) divisions (country, land), simplified for a light first load |
+| Regions | `shapes/world/<CC>/regions.geojson` | Overture divisions (region) |
+| Cities | `shapes/world/<CC>/<REGION>.geojson` | Overture divisions (locality), simplified to about 150 points across |
+| Neighbourhoods (outside Canada) | live | OpenStreetMap via the [Overpass API](https://overpass-api.de): the admin areas or mapped place areas that best cover the city |
+| Canada: provinces | `shapes/provinces.geojson` | OSM `boundary=administrative`, `admin_level=4` |
+| Canada: cities | `shapes/cities/<PROV>.geojson` | The admin boundary named like the city/town/village inside it (any admin level), plus other municipalities (`admin_level=8`) |
+| Canada: neighbourhoods | `shapes/neighbourhoods/<PROV>/<city>.geojson` | Finer admin boundaries inside a city where they exist. Otherwise, approximate tiles around OSM neighbourhood points. "Rest of …" covers gaps between official districts. |
+| Canada: postal codes | `shapes/postcodes/<PROV>/<city>.geojson` | **Approximate**: the area nearest each postal code's mapped addresses, clipped to its neighbourhood (Canada Post boundaries aren't open data) |
 
 Addresses per postal code are in `viewer/data/addr/<first 3 characters>.json`.
 
@@ -48,7 +55,14 @@ Coverage depends on OpenStreetMap: 97,779 postal codes and about 713,000 address
 
 ## Rebuild the data
 
-Needs Python 3 with `pip install osmium shapely`, and a Canada extract (6.5 GB) from
+World levels (needs `pip install duckdb`; reads only the needed parts of the Overture release over the internet,
+about 5 minutes to download plus processing):
+
+```powershell
+python -P scripts/extract_world.py build viewer
+```
+
+Canada's detailed levels need Python 3 with `pip install osmium shapely`, and a Canada extract (6.5 GB) from
 [Geofabrik](https://download.geofabrik.de/north-america/canada.html).
 
 ```powershell
@@ -70,7 +84,8 @@ java -Xmx3g -jar planetiler.jar --osm_path=canada-latest.osm.pbf --download --ou
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the
 [Open Database License](https://opendatacommons.org/licenses/odbl/). The shapes in `viewer/shapes/` and
-`viewer/data/` are derived from it and fall under the same license.
+`viewer/data/` are derived from it and fall under the same license. World shapes are from
+[Overture Maps Foundation](https://overturemaps.org) releases (divisions theme; OpenStreetMap-derived, ODbL).
 Libraries: [MapLibre GL JS](https://maplibre.org/) (BSD-3), [PMTiles](https://github.com/protomaps/PMTiles) (BSD-3),
 [Three.js](https://threejs.org/) (MIT), [Supabase JS](https://github.com/supabase/supabase-js) (MIT).
 Fonts: Noto Sans glyphs from [OpenMapTiles fonts](https://github.com/openmaptiles/fonts) (OFL).

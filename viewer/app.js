@@ -5,8 +5,11 @@ import { requireUser, logOut, saveActivity, setExtraState } from "./auth.js";
 // Accounts: signed-out visitors go to the login page; a returning user with no place in the
 // address continues where they left off.
 const user = await requireUser();
+// Places saved before the map covered the world had no country: they are all in Canada.
+const savedPath = (p) => (!p?.startsWith("#/") || user?.user_metadata?.path_v >= 2 ? p
+  : p === "#/" ? "#/CA" : "#/CA/" + p.slice(2));
 if (user) {
-  const last = user.user_metadata?.last_path;
+  const last = savedPath(user.user_metadata?.last_path);
   if (!location.hash && last && last.startsWith("#/")) history.replaceState(null, "", last);
   document.getElementById("account").hidden = false;
   document.getElementById("account").title = `Signed in as ${user.email}`;
@@ -28,13 +31,17 @@ maplibregl.addProtocol("pmtiles", protocol.tile);
 const $ = (id) => document.getElementById(id);
 const fmt = new Intl.NumberFormat("en-CA");
 const plural = (n, word, many = word + "s") => `${fmt.format(n)} ${n === 1 ? word : many}`;
-const WHOLE = "_";              // neighbourhood id for "the whole city" (no neighbourhoods mapped)
-const CANADA = [[-141, 41.6], [-52.6, 70]];
+// Id for a level a place doesn't have: "the whole city" (no neighbourhoods mapped) or "the
+// whole country" (no regions). That step has no screen of its own and is skipped.
+const WHOLE = "_";
+const WORLD = [[-170, -56], [180, 78]];
+const CA = "CA";                // Canada has its own detailed shapes, down to postal codes
 const PALETTE = ["#e8a87c", "#9cc5a1", "#a9b8e0", "#e6c36a", "#d79fc2", "#8fc9c9", "#c9b38f",
   "#b7a6db", "#e59a9a", "#a7c97f", "#9fb4c7", "#e2b28b", "#c4a5a5", "#9ed0b8"];
 
-// The four clickable levels, from coarsest to finest.
-const LEVELS = ["prov", "city", "hood", "pc"];
+// The clickable levels, from coarsest to finest. "prov" is a country's regions (Canada's
+// provinces and territories); postal codes exist only in Canada.
+const LEVELS = ["country", "prov", "city", "hood", "pc"];
 // Only two things are ever on screen: the selected area (drawn as an outline, the "frame") and
 // the parts it is made of (the buttons). Everything else is cleared.
 //   active  - parts drawn as solid shapes (Canada, province and city levels: no street map)
@@ -47,6 +54,7 @@ const MODES = {
 };
 const BG = "#f7f6f2";
 const SHAPES = "shapes";
+const WORLD_SHAPES = "shapes/world";
 
 // ---------- data ----------
 const cache = new Map();
@@ -90,7 +98,7 @@ const style = offline
 document.title += offline ? " (offline)" : " (online map)";
 
 const map = new maplibregl.Map({
-  container: "map", style, bounds: CANADA, fitBoundsOptions: { padding: 30 },
+  container: "map", style, bounds: WORLD, fitBoundsOptions: { padding: 30 },
   attributionControl: { compact: true },
 });
 
@@ -106,8 +114,8 @@ window.map = map; // handy for poking at the map from the browser console
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
 map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
 
-let path = [null, null, null, null];   // selected id per level
-let data = { prov: EMPTY };            // FeatureCollection currently shown per level
+let path = [null, null, null, null, null];   // selected id per level
+let data = { country: EMPTY };               // FeatureCollection currently shown per level
 let hovered = null;                    // { level, id }
 
 let baseLayers = [];   // the street map's layers; shown only inside a neighbourhood or postal code
@@ -143,17 +151,12 @@ map.on("load", async () => {
   // Everything below is added on top of the street map; the mask sits between the two.
   map.addSource("mask", { type: "geojson", data: EMPTY });
   map.addLayer({ id: "mask", type: "fill", source: "mask", paint: { "fill-color": BG } });
-  map.addSource("canada", { type: "geojson", data: EMPTY,
-    attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors</a>' });
-  map.addLayer({ id: "canada-fill", type: "fill", source: "canada", paint: { "fill-color": "#e7e2d8" } });
-  map.addLayer({ id: "canada-line", type: "line", source: "canada",
-    paint: { "line-color": "#9b9184", "line-width": 1.2 } });
   setBasemap(false);
   setMask(null);
-  getJSON(`${SHAPES}/canada.geojson`).then((d) => map.getSource("canada").setData(d)).catch(() => {});
 
   for (const L of LEVELS) {
-    map.addSource(L, { type: "geojson", data: EMPTY, promoteId: "id" });
+    map.addSource(L, { type: "geojson", data: EMPTY, promoteId: "id", attribution: L !== "country" ? undefined
+      : '<a href="https://overturemaps.org" target="_blank">Overture Maps</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors</a>' });
     map.addSource(`${L}-labels`, { type: "geojson", data: EMPTY });
   }
   map.addSource("addr", { type: "geojson", data: EMPTY });
@@ -165,7 +168,7 @@ map.on("load", async () => {
   for (const L of LEVELS) {
     map.addLayer({ id: `${L}-label`, type: "symbol", source: `${L}-labels`,
       layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-max-width": 8,
-        "text-size": L === "prov" ? 13 : L === "pc" ? 11 : 12, "text-padding": 2 },
+        "text-size": L === "country" || L === "prov" ? 13 : L === "pc" ? 11 : 12, "text-padding": 2 },
       paint: { "text-color": "#2b2823", "text-halo-color": "rgba(255,255,255,.92)", "text-halo-width": 1.6 } });
   }
   map.addLayer({ id: "addr-dot", type: "circle", source: "addr", paint: {
@@ -179,9 +182,7 @@ map.on("load", async () => {
   wireEvents();
   while (true) {
     try {
-      const provs = colorize(await getJSON(`${SHAPES}/provinces.geojson`));
-      for (const f of provs.features) f.properties.id ??= f.properties.code;  // older files only had "code"
-      setLevelData("prov", provs);
+      setLevelData("country", colorize(await getJSON(`${WORLD_SHAPES}/countries.geojson`)));
       break;
     }
     catch {
@@ -240,11 +241,17 @@ function setHover(next) {
   }
 }
 
+// Tooltip: the area's name and what it holds (only the counts each kind of area has).
 function describe(L, p) {
-  if (L === "prov") return [p.name, p.postcodes ? `${plural(p.cities, "city", "cities")} · ${plural(p.postcodes, "postal code")}` : ""];
-  if (L === "city") return [p.name, [p.hoods ? plural(p.hoods, "neighbourhood") : "", plural(p.postcodes, "postal code")].filter(Boolean).join(" · ")];
-  if (L === "hood") return [p.name, plural(p.postcodes, "postal code")];
-  return [p.name, plural(p.n, "address", "addresses")];
+  const n = (v, ...words) => (v ? plural(v, ...words) : "");
+  const parts = {
+    country: [n(p.regions, "region"), p.regions ? "" : n(p.cities, "city", "cities")],
+    prov: [n(p.cities, "city", "cities"), n(p.postcodes, "postal code")],
+    city: [n(p.hoods, "neighbourhood"), n(p.postcodes, "postal code")],
+    hood: [n(p.postcodes, "postal code")],
+    pc: [n(p.n, "address", "addresses")],
+  }[L];
+  return [p.name, parts.filter(Boolean).join(" · ")];
 }
 
 function showTip(e, title, meta) {
@@ -276,8 +283,11 @@ function wireEvents() {
     if (!hit) return;
     const { L, f } = hit, i = LEVELS.indexOf(L);
     const next = path.slice(0, i).concat(f.id);
-    if (L === "city" && !f.properties.hoods) next.push(WHOLE);  // no neighbourhoods: straight to postal codes
-    if (L === "pc") next[2] = f.properties.hood;
+    if (L === "country" && f.id !== CA && !f.properties.regions) next.push(WHOLE);   // no regions: straight to cities
+    // A Canadian town without neighbourhoods: straight to postal codes. (Elsewhere neighbourhoods
+    // are looked up when the city opens.)
+    if (L === "city" && path[0] === CA && !f.properties.hoods) next.push(WHOLE);
+    if (L === "pc") next[3] = f.properties.hood;
     go(...next);
   });
 
@@ -295,6 +305,7 @@ let current3D = null;   // { area, title, addresses } for the place on screen, w
 let view3d = null;      // the 3D module, loaded the first time it's used
 // A 3D view saved at the last log-out (or when the app was closed), reopened once on arrival.
 let resume3D = user?.user_metadata?.last_3d || null;
+if (resume3D) resume3D = { ...resume3D, path: savedPath(resume3D.path) };
 // Walking in 3D across into a neighbouring area: the walk to carry on with there.
 let crossing = null;
 
@@ -310,14 +321,14 @@ async function open3DView(resume = null) {
 // codes of the city), with the path to each, so 3D walking can carry on into them.
 function neighboursOf(L, area) {
   const [w, s, e, n] = area.properties.bbox, eps = 1e-4;
-  const [prov, city] = path;
+  const [cc, prov, city] = path;
   return data[L].features
     .filter((f) => {
       const [a, b, c, d] = f.properties.bbox;
       return f !== area && a <= e + eps && c >= w - eps && b <= n + eps && d >= s - eps;
     })
     .map((f) => ({ geometry: f.geometry, title: L === "pc" ? f.properties.id : f.properties.name,
-      path: L === "pc" ? [prov, city, f.properties.hood, f.properties.id] : [prov, city, f.properties.id] }));
+      path: L === "pc" ? [cc, prov, city, f.properties.hood, f.properties.id] : [cc, prov, city, f.properties.id] }));
 }
 async function close3DView() {
   if ($("view3d").hidden) return;
@@ -346,49 +357,68 @@ async function route() {
   // walker stepping into the next area.
   if (!crossing) close3DView();
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-  const [prov, city, hood, pc] = [0, 1, 2, 3].map((i) => parts[i] || null);
+  const [cc, prov, city, hood, pc] = [0, 1, 2, 3, 4].map((i) => parts[i] || null);
+  const inCanada = cc === CA;
+  // Replace (not add) the history entry when skipping a step that has no screen of its own,
+  // so the phone's back button doesn't land on it again.
+  const skipTo = (...p) => {
+    history.replaceState(null, "", "#/" + p.map(encodeURIComponent).join("/"));
+    return route();
+  };
   $("loading").style.display = "block";
   try {
-    const provF = prov && find("prov", prov);
-    if (prov && !provF) throw new Error("no province");
+    const countryF = cc && find("country", cc);
+    if (cc && !countryF) throw new Error("no country");
+    if (cc && !prov && !inCanada && !countryF.properties.regions) return skipTo(cc, WHOLE);
 
-    let cities = EMPTY, cityData = null, citiesPending = false;
+    // A country's regions: Canada's provinces, or the world regions.
+    let provs = EMPTY;
+    if (cc && countryF.properties.regions) {
+      provs = colorize(await getJSON(inCanada ? `${SHAPES}/provinces.geojson` : `${WORLD_SHAPES}/${cc}/regions.geojson`));
+      for (const f of provs.features) f.properties.id ??= f.properties.code;  // older files only had "code"
+    }
+    const provF = prov && prov !== WHOLE ? provs.features.find((f) => f.properties.id === prov) : null;
+    if (prov && prov !== WHOLE && !provF) throw new Error("no region");
+
+    let cities = EMPTY, cityData = null;
     if (prov) {
-      try { cities = colorize(await getJSON(`${SHAPES}/cities/${prov}.geojson`)); }
-      catch {
-        // City shapes not extracted yet: show the province anyway and look again shortly.
-        if (city) return go(prov);
-        citiesPending = true;
-        setTimeout(() => { if (token === routeToken) route(); }, 15000);
-      }
+      cities = colorize(await getJSON(inCanada ? `${SHAPES}/cities/${prov}.geojson`
+        : `${WORLD_SHAPES}/${cc}/${encodeURIComponent(prov)}.geojson`));
     }
     const cityF = city && cities.features.find((f) => f.id === city || f.properties.id === city);
     if (city && !cityF) throw new Error("no city");
-    if (city) {
+    if (city && inCanada) {
       const [hoods, postcodes] = await Promise.all([
         getJSON(`${SHAPES}/neighbourhoods/${prov}/${city}.geojson`),
         getJSON(`${SHAPES}/postcodes/${prov}/${city}.geojson`)]);
       cityData = { hoods, postcodes };
+    } else if (city) {
+      // Outside Canada, neighbourhoods come live from OpenStreetMap; no postal codes.
+      hud(cityF.properties.name);
+      $("loading").textContent = "Finding neighbourhoods…";
+      const hoods = await (await import("./livehoods.js")).liveHoods(cityF, style).catch((err) => {
+        console.warn("Couldn't load neighbourhoods:", err);
+        return [];
+      });
+      cityF.properties.hoods = hoods.length >= 2 ? hoods.length : 0;
+      cityData = { hoods: fc(hoods.length >= 2 ? hoods : []), postcodes: EMPTY };
     }
-    if (city && !hood && !cityF.properties.hoods) {
-      // Replace (not add) the history entry, so the phone's back button doesn't land here again.
-      history.replaceState(null, "", "#/" + [prov, city, WHOLE].map(encodeURIComponent).join("/"));
-      return route();
-    }
+    if (city && !hood && !cityF.properties.hoods) return skipTo(cc, prov, city, WHOLE);
     if (token !== routeToken) return;
 
-    path = [prov, city, hood, pc];
+    path = [cc, prov, city, hood, pc];
     tip.style.display = "none";
     setHover(null);
 
     // Data for every level along the path.
+    setLevelData("prov", provs);
     setLevelData("city", cities);
     setLevelData("hood", cityData && hood !== WHOLE ? colorize(cityData.hoods) : EMPTY);
     setLevelData("pc", cityData ? colorize(cityData.postcodes) : EMPTY);
 
     // Show only the selected area (outline) and the parts it is made of; clear everything else.
     // Inside a neighbourhood (or a town without neighbourhoods) the street map appears, masked to it.
-    const visible = LEVELS.filter((L) => L !== "hood" || (city && hood !== WHOLE));
+    const visible = LEVELS.filter((L) => (L !== "hood" || (city && hood !== WHOLE)) && (L !== "prov" || prov !== WHOLE));
     const sel = visible.map((L) => path[LEVELS.indexOf(L)]);
     const depth = sel.filter(Boolean).length;
     const onMap = !!hood;
@@ -398,13 +428,12 @@ async function route() {
       if (i === depth) {
         mode = onMap ? "overlay" : "active";
         if (L === "pc") filter = ["==", ["get", "hood"], hood];
-      } else if (i === depth - 1 && sel[i] !== WHOLE) {
+      } else if (i >= 0 && i === depth - 1 && sel[i] !== WHOLE) {
         mode = "frame";
         filter = ["==", ["get", "id"], sel[i]];
       }
       setMode(L, mode, filter);
     }
-    for (const id of ["canada-fill", "canada-line"]) map.setLayoutProperty(id, "visibility", depth === 0 ? "visible" : "none");
     for (const L of LEVELS) {
       map.removeFeatureState({ source: L });
       const id = path[LEVELS.indexOf(L)];
@@ -428,7 +457,8 @@ async function route() {
     map.setLayoutProperty("addr-label", "visibility", pc ? "visible" : "none");
 
     const hoodF = hood && hood !== WHOLE ? find("hood", hood) : null;
-    const name = pc || hoodF?.properties.name || cityF?.properties.name || provF?.properties.name || "Canada";
+    const name = pc || hoodF?.properties.name || cityF?.properties.name || provF?.properties.name
+      || countryF?.properties.name || "World";
     hud(name);
     saveActivity(user, location.hash || "#/", name);
     // 3D view: offered for a neighbourhood (or a town without neighbourhoods) and a postal code.
@@ -444,30 +474,40 @@ async function route() {
       resume3D = null;
       if (r.path === (location.hash || "#/") && current3D) open3DView(r);
     }
-    const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF;
-    if (target) map.fitBounds(bboxOf(target, !city), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
-    else map.fitBounds(CANADA, { padding: padding(), duration: 900 });
+    const target = pc ? find("pc", pc) : hood && hood !== WHOLE ? find("hood", hood) : cityF || provF || countryF;
+    if (target) map.fitBounds(bboxOf(target), { padding: padding(innerWidth < 600 ? 0 : 30), maxZoom: 17.5, duration: 900 });
+    else map.fitBounds(WORLD, { padding: padding(), duration: 900 });
   } catch (err) {
     console.error(err);
     if (crossing) { crossing = null; close3DView(); }
-    path = [null, null, null, null];
+    path = [null, null, null, null, null];
     hud("Not found");
-    $("back").hidden = false;   // goes back to Canada
+    $("back").hidden = false;   // goes back to the world
   } finally {
-    if (token === routeToken) $("loading").style.display = "none";
+    if (token === routeToken) {
+      $("loading").style.display = "none";
+      $("loading").textContent = "Loading…";
+    }
   }
 }
 
 function find(L, id) { return data[L].features.find((f) => f.properties.id === id) || null; }
 
-function bboxOf(f, clampToCanada) {
+// Where to zoom for a shape. Canada leaves out the far Arctic; a country that crosses the
+// date line (its box would span the whole world) is framed on its biggest piece.
+function bboxOf(f) {
   let [w, s, e, n] = f.properties.bbox;
-  if (clampToCanada) { w = Math.max(w, -141); s = Math.max(s, 41.6); e = Math.min(e, -52.6); n = Math.min(n, 80); }
+  if (f.properties.id === CA) n = Math.min(n, 70);
+  if (e - w > 180) {
+    const ring = largestPart(f).geometry.coordinates[0];
+    [w, e] = [Math.min(...ring.map((c) => c[0])), Math.max(...ring.map((c) => c[0]))];
+    [s, n] = [Math.min(...ring.map((c) => c[1])), Math.max(...ring.map((c) => c[1]))];
+  }
   return [[w, s], [e, n]];
 }
 
 // ---------- HUD ----------
-// The top box shows only the current area's name, with a back button below Canada level.
+// The top box shows only the current area's name, with a back button below world level.
 function hud(title) {
   $("here").textContent = title;
   $("back").hidden = !path.some(Boolean);

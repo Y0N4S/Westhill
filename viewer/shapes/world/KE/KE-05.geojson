@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"iten","name":"Iten","level":null,"bbox":[35.49494,0.65379,35.51646,0.68086]},"geometry":{"type":"Polygon","coordinates":[[[35.51646,0.67268],[35.51176,0.68086],[35.50039,0.67988],[35.4988,0.66865],[35.49494,0.65591],[35.5111,0.65379],[35.51646,0.67268]]]}}]}

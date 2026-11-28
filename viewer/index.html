@@ -95,6 +95,17 @@
   #call-buttons { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px 12px; }
   #call-buttons button { flex: 1; padding: 8px 6px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; background: #3a362f; color: #fff; }
   #call-buttons button[hidden] { display: none; }
+  /* Phones: a much smaller card, portrait video (as phones send it), compact text and buttons. */
+  @media (max-width: 600px) {
+    #call { width: 150px; right: 10px; bottom: 10px; border-radius: 10px; }
+    #call-media { aspect-ratio: 3 / 4; }
+    #call-info { padding: 6px 8px 4px; gap: 6px; }
+    #call-avatar { width: 26px; height: 26px; font-size: 12px; }
+    #call-name { font-size: 12.5px; }
+    #call-status { font-size: 11px; }
+    #call-buttons { gap: 4px; padding: 4px 6px 7px; }
+    #call-buttons button { padding: 6px 2px; font-size: 11px; border-radius: 6px; }
+  }
   #call-accept { background: #15803d !important; }
   #call-decline, #call-hangup { background: #b42318 !important; }
 

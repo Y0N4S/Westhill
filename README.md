@@ -34,6 +34,18 @@ and touch look sensitivity, inverted up/down look, walking speed, cycling and dr
 steering sensitivity, camera distance and how tightly it follows (bike and car), field of view when walking, and the
 minimap on or off; **Reset to defaults** puts them back.
 
+**Navigation** ([`viewer/nav3d.js`](viewer/nav3d.js)): type a place or address in **Where to?** at the top of the 3D
+view. Places in the area show as you type; Enter also searches OpenStreetMap's
+[Nominatim](https://nominatim.org) near you (Enter again picks the first). Picking one plans a route for the way
+you're travelling (walking, cycling or driving; starting a walk if you weren't) with the
+[FOSSGIS OSRM servers](https://routing.openstreetmap.de), shows it as a blue line on the minimap (an arrow on the rim
+points to a destination beyond it) and a blue band on the ground, and guides you: the next turn and how far to it,
+the distance and time left. Leaving the route, or switching between walking, bike and car, plans it again; within
+20 m you've arrived. **Skip to destination** takes you straight there: in this area, or by opening the area at the
+destination (found from the map's own countries, regions, cities and neighbourhoods) and carrying on there.
+**End** stops navigating. Both services are free public ones on OpenStreetMap data, used once per search or route;
+they receive only what you type and the map points of the route, nothing about you.
+
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
 

@@ -363,7 +363,71 @@ async function open3DView(resume = null) {
   view3d ??= await import("./view3d.js");
   const save = () => saveActivity(user, location.hash || "#/", current3D?.title || $("here").textContent);
   const onCross = (nb, walkState) => { crossing = walkState; go(...nb.path); };
-  view3d.open3D({ ...current3D, style, resume, onChange: save, onCross });
+  // Navigation's "skip to destination" in another area: find the area there and carry on in it.
+  const onJump = async (lon, lat, walkState) => {
+    const where = await locate(lon, lat).catch((err) => { console.warn("locate:", err); return null; });
+    if (!where) return false;
+    crossing = walkState;
+    go(...where);
+    return true;
+  };
+  view3d.open3D({ ...current3D, style, resume, onChange: save, onCross, onJump });
+}
+
+// The path of the place (neighbourhood, or town) at a point: country, region, district, city and
+// neighbourhood, from the same files the map uses (and live neighbourhoods outside Canada).
+function contains(f, lon, lat) {
+  const g = f.geometry, polys = g?.type === "Polygon" ? [g.coordinates] : g?.type === "MultiPolygon" ? g.coordinates : [];
+  const inRing = (r) => {
+    let inside = false;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const [xi, yi] = r[i], [xj, yj] = r[j];
+      if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  return polys.some((p) => inRing(p[0]) && !p.slice(1).some(inRing));
+}
+async function locate(lon, lat) {
+  const at = (fc) => fc?.features?.find((f) => contains(f, lon, lat)) || null;
+  const idOf = (f) => f.properties.id ?? f.properties.code ?? f.id;
+  // Neighbourhood containing the point, else the nearest one, else the whole town.
+  const hoodOf = (hoods) => {
+    if (!hoods?.features?.length) return WHOLE;
+    const f = at(hoods) || hoods.features.reduce((best, h) => {
+      const b = bboxOf(h), d = Math.hypot((b[0] + b[2]) / 2 - lon, (b[1] + b[3]) / 2 - lat);
+      return !best || d < best.d ? { f: h, d } : best;
+    }, null).f;
+    return idOf(f);
+  };
+  const country = at(await getJSON(`${WORLD_SHAPES}/countries.geojson`));
+  if (!country) return null;
+  const cc = idOf(country);
+  if (cc === CA) {
+    const prov = at(await getJSON(`${SHAPES}/provinces.geojson`));
+    const pid = prov && idOf(prov);
+    const city = pid && at(await getJSON(`${SHAPES}/cities/${pid}.geojson`));
+    if (!city) return null;
+    const hoods = await getJSON(`${SHAPES}/neighbourhoods/${pid}/${idOf(city)}.geojson`).catch(() => null);
+    return [cc, pid, WHOLE, idOf(city), hoodOf(hoods)];
+  }
+  let reg = WHOLE, dist = WHOLE, file = `${WORLD_SHAPES}/${cc}/_.geojson`;
+  if (country.properties.regions) {
+    const r = at(await getJSON(`${WORLD_SHAPES}/${cc}/regions.geojson`));
+    if (!r) return null;
+    reg = idOf(r);
+    file = `${WORLD_SHAPES}/${cc}/${encodeURIComponent(reg)}.geojson`;
+    if (r.properties.districts) {
+      const d = at(await getJSON(`${WORLD_SHAPES}/${cc}/${encodeURIComponent(reg)}/districts.geojson`));
+      if (!d) return null;
+      dist = idOf(d);
+      file = `${WORLD_SHAPES}/${cc}/${encodeURIComponent(reg)}/${encodeURIComponent(dist)}.geojson`;
+    }
+  }
+  const city = at(await getJSON(file));
+  if (!city) return null;
+  const hoods = await (await import("./livehoods.js")).liveHoods(city, style).catch(() => []);
+  return [cc, reg, dist, idOf(city), hoodOf(hoods.length >= 2 ? { features: hoods } : null)];
 }
 
 // ---------- "Share my view" ----------

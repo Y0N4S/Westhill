@@ -216,6 +216,39 @@
   }
   #v3-logout:hover { color: var(--accent); }
   #v3-logout[hidden] { display: none; }
+  /* Navigation: "Where to?" and the guidance card */
+  #v3-where {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: min(380px, calc(100vw - 420px));
+    min-width: 220px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: rgba(255, 255, 255, 0.96);
+    border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+  }
+  #v3-where[hidden] { display: none; }
+  #v3-where svg { width: 17px; height: 17px; flex: none; color: #2f7de1; }
+  #v3-where-input { flex: 1; border: 0; outline: none; padding: 10px 0; font: inherit; font-size: 14px; background: transparent; min-width: 0; }
+  #v3-where-results {
+    position: absolute; top: 100%; left: -1px; right: -1px; margin: 0; padding: 0; list-style: none; background: #fff;
+    border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); max-height: 50vh; overflow-y: auto;
+  }
+  #v3-where-results[hidden] { display: none; }
+  #v3-where-results li { padding: 8px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 1px; }
+  #v3-where-results li:hover { background: #eef4fc; }
+  #v3-where-results li b { font-weight: 600; font-size: 14px; }
+  #v3-where-results li span { font-size: 12px; color: var(--muted); }
+  #v3-where-results li.note { cursor: default; color: var(--muted); font-size: 13px; }
+  #v3-nav {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: min(420px, calc(100vw - 28px));
+    background: #1f3f66; color: #fff; padding: 10px 14px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  }
+  #v3-nav[hidden] { display: none; }
+  #v3-nav-step { font-size: 16px; font-weight: 650; line-height: 1.25; }
+  #v3-nav-meta { font-size: 12.5px; opacity: 0.85; margin-top: 3px; }
+  #v3-nav .buttons { display: flex; gap: 8px; margin-top: 8px; }
+  #v3-nav button { font: inherit; font-size: 12.5px; padding: 6px 11px; cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.5); background: transparent; color: #fff; }
+  #v3-nav button:hover { background: rgba(255, 255, 255, 0.15); }
+  #v3-nav-skip { background: #2f7de1 !important; border-color: #2f7de1 !important; font-weight: 650; }
+  #v3-nav-skip[hidden] { display: none; }
+  @media (max-width: 900px) { #v3-where, #v3-nav { top: 64px; width: calc(100vw - 28px); } }
+
   /* Walk / bike / car icons: drag one into the scene */
   #v3-modes {
     position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 8px;
@@ -296,6 +329,19 @@
   <button id="v3-people" type="button" hidden>People <span id="v3-people-badge" class="badge" hidden></span></button>
   <button id="v3-logout" type="button" hidden>Log out</button>
   <canvas id="v3-mini" hidden aria-label="Minimap"></canvas>
+  <div id="v3-where" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+    <input id="v3-where-input" type="search" placeholder="Where to? A place or address (Enter)" autocomplete="off" spellcheck="false" aria-label="Navigate to a place or address">
+    <ul id="v3-where-results" hidden></ul>
+  </div>
+  <div id="v3-nav" hidden role="status">
+    <div id="v3-nav-step"></div>
+    <div id="v3-nav-meta"></div>
+    <div class="buttons">
+      <button type="button" id="v3-nav-skip" title="Go straight to the destination">Skip to destination</button>
+      <button type="button" id="v3-nav-end">End</button>
+    </div>
+  </div>
   <div id="v3-modes" hidden>
     <button type="button" data-mode="walk" title="Walk: drag me onto the scene" aria-label="Walk (drag onto the scene)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="m9 21 2.5-6.5L14 17v4"/><path d="M11.5 14.5 12.5 9l3 3h3"/><path d="M12.5 9 9 10.5 7.5 14"/></svg>

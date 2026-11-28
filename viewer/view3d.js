@@ -10,6 +10,7 @@ import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind, biomeOf } from "./nature3d.js";
 import { regionOf } from "./classify3d.js";
 import { makeVehicles } from "./vehicles3d.js";
+import { findPlaces, planRoute, progress, fmtDist, fmtTime } from "./nav3d.js";
 import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
@@ -61,6 +62,10 @@ function tuned(mode) {
 
 let active = null;     // { dispose, walk, ... } while the 3D view is open
 let loadToken = null;  // the area being built; a newer open3D() or close3D() cancels it
+let jumpTo = null;     // (lon, lat, walkState) => opens the area there (the app finds it); for skipping
+// Navigation in progress (kept while walking on into other areas):
+// { dest: { name, lon, lat }, route, travel, along, planning, plannedAt, arrived }
+let nav = null;
 
 // Keyboard / touch input, kept outside the walker so it carries over when walking into the next area.
 const input = {
@@ -83,7 +88,8 @@ function resetInput() {
 // onChange: called when the view's mode changes, so the caller can save it.
 // onCross(neighbour, walkState): the walker stepped into a neighbour.
 export async function open3D({ area, title, style, country = null, addresses = [], neighbours = [], resume = null,
-  onChange = () => {}, onCross = () => {} }) {
+  onChange = () => {}, onCross = () => {}, onJump = null }) {
+  jumpTo = onJump;
   const token = {};
   // Walking on from the area next door: keep the current scene on screen while the next one builds.
   const seamless = !!(resume?.seamless && active?.walk?.on);
@@ -96,7 +102,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     $("v3-status").textContent = "Building 3D view…";
     $("v3-status").hidden = false;
     $("v3-hint").hidden = true;
-    $("v3-walk").hidden = true; $("v3-modes").hidden = true;
+    $("v3-walk").hidden = true; $("v3-modes").hidden = true; if (!nav) $("v3-where").hidden = true;
     $("v3-canvas").style.visibility = "hidden";   // never show the previous area while this one builds
     $("view3d").hidden = false;
     active = { dispose() {} };
@@ -115,7 +121,7 @@ export async function open3D({ area, title, style, country = null, addresses = [
     $("v3-title").textContent = title;
     buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country });
     $("v3-status").hidden = true;
-    $("v3-walk").hidden = false; $("v3-modes").hidden = false;
+    $("v3-walk").hidden = false; $("v3-modes").hidden = false; $("v3-where").hidden = !!nav;
     if (resume?.mode === "walk") {
       const at = resume.lon != null ? { ...resume, ...xyOf(active.project([resume.lon, resume.lat])) } : resume;
       active.walk.enter(at);
@@ -136,12 +142,13 @@ const xyOf = ([x, y]) => ({ x, y });
 
 export function close3D() {
   loadToken = null;
+  endNav();
   if (!active) return;
   active.dispose();
   resetInput();
   active = null;
   $("v3-canvas").style.visibility = "hidden";
-  $("v3-walk").hidden = true; $("v3-modes").hidden = true;
+  $("v3-walk").hidden = true; $("v3-modes").hidden = true; if (!nav) $("v3-where").hidden = true;
   $("v3-stick").hidden = true;
   $("v3-mini").hidden = true;
   $("view3d").hidden = true;
@@ -199,6 +206,19 @@ function makeProjection(area) {
 
 const polygonsOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []);
 
+// A flat band along a line (local metres), at heights from hAt.
+function routeBand(pts, width, hAt) {
+  const pos = [], half = width / 2;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], l = Math.hypot(bx - ax, by - ay) || 1;
+    const nx = -(by - ay) / l * half, ny = (bx - ax) / l * half, ha = hAt(pts[i - 1]), hb = hAt(pts[i]);
+    pos.push(ax + nx, ha, -(ay + ny), ax - nx, ha, -(ay - ny), bx + nx, hb, -(by + ny),
+      bx + nx, hb, -(by + ny), ax - nx, ha, -(ay - ny), bx - nx, hb, -(by - ny));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  return g;
+}
 function ringDist([x, y], ring) {
   let best = Infinity;
   for (let i = 1; i < ring.length; i++) {
@@ -713,6 +733,68 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     } else if (walk.on && walk.travel() === mode) { walk.exit(); return; }    // clicking the one in use stops
     walk.enter(at, mode);
   };
+
+  // ---- navigation in this area ----
+  const routeGroup = new THREE.Group();
+  scene.add(routeGroup);
+  disposables.push({ dispose: () => routeGroup.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }) });
+  const [ax0, ay0, ax1, ay1] = [Math.min(...areaLocal.flat(2).map((p) => p[0])), Math.min(...areaLocal.flat(2).map((p) => p[1])),
+    Math.max(...areaLocal.flat(2).map((p) => p[0])), Math.max(...areaLocal.flat(2).map((p) => p[1]))];
+  const nearArea = ([x, y]) => x > ax0 - 400 && x < ax1 + 400 && y > ay0 - 400 && y < ay1 + 400;
+  active.nav = {
+    // Where you are (walking, riding or driving), else the middle of what the camera looks at.
+    here() {
+      const p = walk.on ? walk.pos : [controls.target.x, -controls.target.z];
+      const [lon, lat] = project.inverse(p);
+      return { lon, lat, x: p[0], y: p[1] };
+    },
+    places: pois.filter((f) => f.properties.name).map((f) => ({ name: f.properties.name, kind: f.properties.class,
+      lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] })),
+    // Show a route: a bright band on the ground here, and the line and flag on the minimap.
+    show(route, dest) {
+      routeGroup.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+      routeGroup.clear();
+      if (!route) { minimap.setRoute(null, null); return; }
+      const local = route.coords.map((c) => project(c));
+      const destLocal = project([dest.lon, dest.lat]);
+      minimap.setRoute(local, destLocal);
+      const pts = [];
+      for (let i = 1; i < local.length; i++) {
+        const [x0, y0] = local[i - 1], [x1, y1] = local[i], n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 3));
+        for (let k = i === 1 ? 0 : 1; k <= n; k++) pts.push([x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n]);
+      }
+      const near = pts.filter(nearArea);
+      if (near.length > 1) {
+        const geo = routeBand(near, walk.travel() === "drive" ? 1.6 : 1.1, (p) => ground(p) + 0.3);
+        const mat = overGround(new THREE.MeshBasicMaterial({ color: "#2f7de1", transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
+        const band = new THREE.Mesh(geo, mat);
+        band.renderOrder = 3;
+        routeGroup.add(band);
+      }
+      if (nearArea(destLocal)) {
+        const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.15, 6, 10), new THREE.MeshLambertMaterial({ color: "#2f7de1" }));
+        pin.position.set(destLocal[0], ground(destLocal) + 3.4, -destLocal[1]);
+        routeGroup.add(pin);
+      }
+    },
+    // Go straight to the destination: here if it's in this area, else the area there.
+    skip(dest) {
+      const p = project([dest.lon, dest.lat]);
+      const state = { ...walk.state(), seamless: true };
+      if (insideArea(p, areaLocal)) {
+        walk.enter({ ...state, x: p[0], y: p[1] }, walk.travel());
+        return true;
+      }
+      if (!jumpTo) return false;
+      walk.freeze?.();
+      hint(`Going to ${dest.name}…`, 4000);
+      Promise.resolve(jumpTo(dest.lon, dest.lat, { ...state, lon: dest.lon, lat: dest.lat })).then((ok) => {
+        if (!ok) { walk.unfreeze(); hint("Couldn't open the place there on this map.", 4000); }
+      });
+      return true;
+    },
+  };
+  if (nav?.route) active.nav.show(nav.route, nav.dest);
   const r1 = (v) => Math.round(v * 10) / 10;
   active.overviewState = () => ({ mode: "overview",
     cam: camera.position.toArray().map(r1), target: controls.target.toArray().map(r1) });
@@ -738,6 +820,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     const dt = Math.min(clock.getDelta(), 0.1);
     if (walk.on) { walk.update(dt); minimap.draw(walk.pos, walk.yaw()); } else controls.update();
     nature.update(camera, clock.elapsedTime);        // wind, and which plants are drawn in full
+    navTick(clock.elapsedTime);
     renderer.render(scene, camera);
     if (!shown) { shown = true; canvas.style.visibility = "visible"; }   // first frame of the new area
   };
@@ -986,6 +1069,8 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();
     },
+    // Hold still while another area loads (skipping to a destination there).
+    freeze() { frozen = true; },
     // The neighbour couldn't be loaded: step back into this area and carry on.
     unfreeze() {
       frozen = false;
@@ -1265,6 +1350,115 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
   return w;
 }
 
+// ---------- navigation: "Where to?", the route and its guidance ----------
+const navEl = (id) => document.getElementById(id);
+async function startNav(dest) {
+  const a = active;
+  if (!a?.nav) return;
+  if (!a.walk.on) a.startTravel("walk");             // start walking from the area's centre
+  nav = { dest, travel: a.walk.travel(), route: null, along: 0, planning: false, plannedAt: -99, arrived: false, error: null, p: null };
+  navEl("v3-where").hidden = true;
+  navEl("v3-nav").hidden = false;
+  await replan();
+}
+async function replan() {
+  if (!nav || nav.planning || !active?.nav) return;
+  nav.planning = true;
+  renderNav();
+  const h = active.nav.here(), travel = active.walk.travel(), mine = nav;
+  try {
+    const r = await planRoute([h.lon, h.lat], [nav.dest.lon, nav.dest.lat], travel);
+    if (nav !== mine) return;
+    Object.assign(nav, { route: r, travel, along: 0, error: null, arrived: false });
+    active?.nav?.show(r, nav.dest);
+  } catch (err) {
+    console.warn("route:", err);
+    if (nav === mine) nav.error = "Couldn't plan a route there.";
+  } finally {
+    if (nav === mine) { nav.planning = false; nav.plannedAt = performance.now() / 1000; renderNav(); }
+  }
+}
+let navLast = 0;
+function navTick(t) {
+  if (!nav || !active?.walk?.on || t - navLast < 0.3) return;
+  navLast = t;
+  if (active.walk.travel() !== nav.travel && !nav.planning) { replan(); return; }   // changed how you travel
+  if (!nav.route) return;
+  const h = active.nav.here();
+  const p = progress(nav.route, [h.lon, h.lat], nav.along);
+  nav.along = p.along;
+  nav.p = p;
+  const now = performance.now() / 1000;
+  if (!nav.arrived && p.left < 20 && p.off < 35) nav.arrived = true;
+  else if (!nav.arrived && p.off > (nav.travel === "drive" ? 45 : 30) && now - nav.plannedAt > 6) replan();   // off the route
+  renderNav();
+}
+function renderNav() {
+  if (!nav) return;
+  const step = navEl("v3-nav-step"), meta = navEl("v3-nav-meta");
+  navEl("v3-nav-skip").hidden = nav.arrived || !nav.route;
+  if (nav.arrived) {
+    step.textContent = `You've arrived at ${nav.dest.name}`;
+    meta.textContent = "";
+    return;
+  }
+  if (nav.error && !nav.route) { step.textContent = nav.error; meta.textContent = nav.dest.name; return; }
+  if (!nav.route || !nav.p) { step.textContent = nav.planning ? "Planning the route…" : "Starting…"; meta.textContent = nav.dest.name; return; }
+  const { p, route } = nav;
+  const pace = nav.travel === "drive" ? route.distance / Math.max(1, route.duration)
+    : nav.travel === "bike" ? 4.5 * settings.bike : 1.4 * settings.walk;
+  step.textContent = p.next.type === "arrive" ? `${fmtDist(p.toNext)} to ${nav.dest.name}` : `In ${fmtDist(p.toNext)}: ${p.next.text}`;
+  meta.textContent = `${fmtDist(p.left)} · ${fmtTime(p.left / pace)} · to ${nav.dest.name}${nav.planning ? " · re-planning…" : ""}`;
+}
+function endNav() {
+  nav = null;
+  active?.nav?.show(null);
+  if (navEl("v3-nav")) navEl("v3-nav").hidden = true;
+  if (navEl("v3-where") && active) navEl("v3-where").hidden = false;
+}
+function setupNav() {
+  const input = navEl("v3-where-input"), list = navEl("v3-where-results");
+  if (!input) return;
+  let results = [], token = 0, timer = null, lastOnline = null;
+  const render = (items, note = "") => {
+    results = items;
+    list.replaceChildren(...items.map((r) => {
+      const li = document.createElement("li");
+      const b = document.createElement("b"), sp = document.createElement("span");
+      b.textContent = r.name;
+      sp.textContent = r.detail || "";
+      li.append(b, sp);
+      li.onpointerdown = (e) => { e.preventDefault(); pick(r); };
+      return li;
+    }));
+    if (!items.length && note) { const li = document.createElement("li"); li.className = "note"; li.textContent = note; list.append(li); }
+    list.hidden = !list.children.length;
+  };
+  const pick = (r) => { input.value = ""; render([]); input.blur(); startNav(r); };
+  const search = async (online) => {
+    const q = input.value.trim(), here = active?.nav?.here();
+    if (q.length < 2 || !here) { render([]); return; }
+    const t = ++token;
+    if (online) render(results, "Searching…");
+    const r = await findPlaces(q, [here.lon, here.lat], active.nav.places, online).catch(() => []);
+    if (t === token) render(r, online ? "Nothing found nearby." : "");
+  };
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => search(false), 150); });
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    // Enter searches online; Enter again on the same words picks the first place found.
+    if (e.key === "Enter") { e.preventDefault(); clearTimeout(timer); if (results.length && lastOnline === input.value.trim()) pick(results[0]); else { lastOnline = input.value.trim(); search(true); } }
+    if (e.key === "Escape") { input.blur(); render([]); }
+  });
+  input.addEventListener("blur", () => setTimeout(() => render([]), 150));
+  navEl("v3-nav-end").onclick = () => endNav();
+  navEl("v3-nav-skip").onclick = () => {
+    if (!nav || !active?.nav) return;
+    if (!active.nav.skip(nav.dest)) hint("Couldn't open the place there.", 3000);
+  };
+}
+setupNav();
+
 // ---------- the walk / bike / car icons ----------
 // Drag one onto the scene to start there; click one to start from the area's centre (or, while
 // it's in use, to stop).
@@ -1364,6 +1558,7 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
   const [tx0, ty0, tx1, ty1] = texBounds;
 
   let size = 0, dpr = 1, last = "";
+  let routePath = null, dest = null;     // navigation: the route (local metres) and destination
   function layout() {
     dpr = Math.min(devicePixelRatio || 1, 2);
     const s = Math.round((canvas.clientWidth || 170) * dpr);
@@ -1372,6 +1567,15 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
 
   return {
     show() { canvas.hidden = false; layout(); last = ""; },
+    setRoute(pts, to) {
+      routePath = null;
+      if (pts?.length > 1) {
+        routePath = new Path2D();
+        pts.forEach(([x, y], i) => (i ? routePath.lineTo(x, -y) : routePath.moveTo(x, -y)));
+      }
+      dest = to;
+      last = "";
+    },
     hide() { canvas.hidden = true; },
     draw(pos, yaw) {
       if (canvas.hidden) return;
@@ -1415,7 +1619,41 @@ function makeMinimap({ mapImage, texBounds, areaLocal, nbLocal, footprints }) {
       ctx.strokeStyle = "#1f1d1a";
       ctx.lineWidth = (2 * dpr) / k;
       ctx.stroke(areaPath);
+      // The route to follow, and the destination.
+      if (routePath) {
+        ctx.lineCap = ctx.lineJoin = "round";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = (7 * dpr) / k;
+        ctx.stroke(routePath);
+        ctx.strokeStyle = "#2f7de1";
+        ctx.lineWidth = (4.5 * dpr) / k;
+        ctx.stroke(routePath);
+      }
+      if (dest) {
+        ctx.fillStyle = "#2f7de1";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = (2 * dpr) / k;
+        ctx.beginPath();
+        ctx.arc(dest[0], -dest[1], (7 * dpr) / k, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.restore();
+      // A destination beyond the edge: an arrow on the rim pointing to it.
+      if (dest && Math.hypot(dest[0] - pos[0], dest[1] - pos[1]) > MINI_RADIUS * 0.92) {
+        const a = Math.atan2(-(dest[1] - pos[1]), dest[0] - pos[0]) + turnBy, r = c - 12 * dpr;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.translate(c + r * Math.cos(a), c + r * Math.sin(a));
+        ctx.rotate(a);
+        ctx.fillStyle = "#2f7de1";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(8 * dpr, 0); ctx.lineTo(-6 * dpr, -7 * dpr); ctx.lineTo(-3 * dpr, 0); ctx.lineTo(-6 * dpr, 7 * dpr);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
 
       // North marker on the rim, turning with the map.
       const north = -Math.PI / 2 + turnBy, rn = c - 11 * dpr;

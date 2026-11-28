@@ -18,7 +18,6 @@ const LIFT = { motorway: 0.1, trunk: 0.09, primary: 0.08, secondary: 0.07, terti
   track: 0.04, pedestrian: 0.038, footway: 0.035, cycleway: 0.036, steps: 0.035, path: 0.035, rail: 0.05, light_rail: 0.05, tram: 0.052 };
 export const ROAD_CLASSES = ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "track", "path", "rail", "transit"];
 const DECK = 6;          // bridge deck height per bridge layer (m)
-const RAMP = 40;         // length over which a bridge comes down to the ground at a free end (m)
 const DECK_THICK = 0.8, PILLAR_EVERY = 30;
 const ABOVE = 0.12;      // extra lift of everything at ground level over the floor (m)
 const CURB = 0.15;       // sidewalk height over the road (m)
@@ -29,7 +28,8 @@ const STREETS = new Set(["primary", "secondary", "tertiary", "minor"]);
 // inside(p): whether a local point is in the area. ground([x, y]): ground height there (m).
 // blocked(p): whether a point is inside a building (no street lights there). americas: yellow
 // centre lines. Returns { group, decks, pillars, dispose }; each line gets its `way` type.
-export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6, americas = false, blocked = () => false }) {
+export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6, americas = false, blocked = () => false,
+  inWater = () => false }) {
   const group = new THREE.Group();
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
@@ -117,7 +117,11 @@ export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6,
   addLights(group, keep, lights);
 
   // ---- bridges ----
-  const decks = buildDecks(lines.filter((l) => l.bridge), inside, ground);
+  // What passes under a bridge sets how high it must be there: water, or a road, railway or path
+  // crossing below (not one carrying on from the bridge's own ends).
+  const below = crossingIndex(ways);
+  const clearance = (p, dir) => Math.max(inWater(p) ? 2.5 : 0, below(p, dir));
+  const decks = buildDecks(lines.filter((l) => l.bridge), inside, ground, clearance);
   const deckGeos = [], lineGeos = [], pillars = [];
   for (const d of decks) {
     const w = d.way, width = w.rail ? w.bed + 1.2 : Math.max(2.4, (w.carriage ?? w.lane) + 2 * (w.sidewalk || 0) + 1);
@@ -320,6 +324,36 @@ function junctions(roads) {
     return false;
   };
 }
+// Clearance needed over a point for lines at ground level crossing it (not running along `dir`).
+function crossingIndex(ways) {
+  const segs = [], grid = new Map(), C = 25;
+  for (const l of ways) {
+    const w = l.way, half = (w.rail ? w.bed : w.carriage ?? w.lane) / 2 + 1;
+    const need = w.rail ? 5.5 : w.path ? 3 : 5;
+    for (let i = 1; i < l.pts.length; i++) {
+      const [ax, ay] = l.pts[i - 1], [bx, by] = l.pts[i], k = segs.push({ ax, ay, bx, by, half, need }) - 1;
+      for (let gx = Math.floor((Math.min(ax, bx) - half) / C); gx <= Math.floor((Math.max(ax, bx) + half) / C); gx++) {
+        for (let gy = Math.floor((Math.min(ay, by) - half) / C); gy <= Math.floor((Math.max(ay, by) + half) / C); gy++) {
+          const key = `${gx},${gy}`;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push(k);
+        }
+      }
+    }
+  }
+  return ([x, y], dir) => {
+    let need = 0;
+    for (const k of grid.get(`${Math.floor(x / C)},${Math.floor(y / C)}`) || []) {
+      const s = segs[k];
+      if (s.need <= need || segDist(x, y, s) > s.half) continue;
+      const l = Math.hypot(s.bx - s.ax, s.by - s.ay) || 1;
+      if (Math.abs(((s.bx - s.ax) * dir[0] + (s.by - s.ay) * dir[1]) / l) > 0.8) continue;   // runs along the bridge
+      need = s.need;
+    }
+    return need;
+  };
+}
+
 // Is a point on a road's carriageway (plus a margin)?
 function roadIndex(roads) {
   const grid = new Map(), C = 25;
@@ -462,7 +496,7 @@ export function overGround(mat) {
 // where OSM splits it, and sometimes the same stretch twice. Pieces of one bridge are grouped, its
 // real ends found, and its height at any point depends only on the distance to the nearest real
 // end, so every piece agrees on the height everywhere.
-function buildDecks(bridges, inside, ground) {
+function buildDecks(bridges, inside, ground, clearance = () => 0) {
   const pieces = bridges.map((b) => ({ ...b, pts: resample(b.pts, 8), H: DECK * Math.max(1, Number(b.layer) || 1) }))
     .filter((b) => b.pts.length > 1);
   const NEAR = 3;
@@ -490,24 +524,44 @@ function buildDecks(bridges, inside, ground) {
     return distToLine(into(o, oe), self.pts) < NEAR;         // o lies along this piece: same end
   });
 
+  // A deck's height: the line between the ground at its two real ends (so it spans a valley
+  // level), lifted where something passes underneath to clear it (water 2.5 m, paths 3 m, roads
+  // 5 m, railways 5.5 m, plus the deck), with ramps no steeper than a road (7%), path (10%) or
+  // railway (3%) allows, and coming down to meet the ground at the real ends. Upper layers of
+  // stacked interchanges go a storey higher each.
   const heightFn = new Map();   // root -> h(point)
   for (const b of pieces) {
     const r = root(pieces.indexOf(b));
     if (heightFn.has(r)) continue;
     const mates = pieces.filter((_, i) => root(i) === r);
     const real = mates.flatMap((m) => ends(m).filter((e) => isRealEnd(e, m, mates)));
-    const span = real.length > 1 ? Math.max(...real.flatMap((a) => real.map((c) => dist(a, c)))) : RAMP * 3;
-    const R = Math.min(RAMP, span / 2.2), H = b.H;
-    // The deck is at least its clearance above the ground under it (coming down to the ground at
-    // the real ends), and where the bridge has two ends, at least the straight line between the
-    // ground at its ends, so it spans a valley instead of dipping into it.
-    const lift = (p) => H * Math.min(1, real.length ? Math.min(...real.map((e) => dist(p, e))) / R : 1);
-    let line = () => -Infinity;
-    if (real.length === 2) {
-      const [a, c] = real, ga = ground(a), gc = ground(c), vx = c[0] - a[0], vy = c[1] - a[1], l2 = vx * vx + vy * vy || 1;
+    const grade = b.way?.rail ? 0.03 : b.way?.path ? 0.1 : 0.07;
+    const extra = (b.H / DECK - 1) * DECK;
+    let line = (p) => ground(p);
+    if (real.length >= 2) {
+      // The two real ends furthest apart.
+      let a = real[0], c = real[1], far = -1;
+      for (const x of real) for (const y of real) { const d = dist(x, y); if (d > far) { far = d; a = x; c = y; } }
+      const ga = ground(a), gc = ground(c), vx = c[0] - a[0], vy = c[1] - a[1], l2 = vx * vx + vy * vy || 1;
       line = (p) => ga + (gc - ga) * Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / l2));
     }
-    heightFn.set(r, (p) => Math.max(line(p), ground(p) + lift(p)));
+    // Points along the bridge that need clearing, and the height they need.
+    const needs = [];
+    for (const m of mates) {
+      for (let i = 0; i < m.pts.length; i++) {
+        const p = m.pts[i], q = m.pts[Math.min(m.pts.length - 1, i + 1)], o = m.pts[Math.max(0, i - 1)];
+        const dl = Math.hypot(q[0] - o[0], q[1] - o[1]) || 1;
+        const c = clearance(p, [(q[0] - o[0]) / dl, (q[1] - o[1]) / dl]);
+        if (c > 0 || extra > 0) needs.push({ p, h: ground(p) + c + extra + (c > 0 ? DECK_THICK : 0) });
+      }
+    }
+    heightFn.set(r, (p) => {
+      let h = Math.max(line(p), ground(p)) + 0.35;
+      for (const n of needs) h = Math.max(h, n.h - grade * dist(p, n.p));
+      // Down to the ground at the real ends.
+      for (const e of real) h = Math.min(h, ground(e) + 0.2 + grade * dist(p, e));
+      return h;
+    });
   }
 
   const out = [];

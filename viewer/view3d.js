@@ -45,6 +45,8 @@ const SETTINGS = [
   { key: "bike", label: "Cycling top speed", min: 0.5, max: 2, step: 0.1, def: 1, show: (x) => `${kmh(6 * x)} (Shift ${kmh(10 * x)})` },
   { key: "drive", label: "Driving top speed", min: 0.4, max: 2.5, step: 0.1, def: 1, show: (x) => `${kmh(14 * x)} (Shift ${kmh(25 * x)})` },
   { key: "steer", label: "Steering sensitivity (bike and car)", min: 0.4, max: 2, step: 0.1, def: 1, show: (x) => `${x.toFixed(1)}×` },
+  { key: "bounce", label: "Collision bounce (bike and car)", min: 0, max: 0.8, step: 0.05, def: 0.25,
+    show: (x) => (x < 0.05 ? "stop dead" : x < 0.2 ? "soft" : x < 0.45 ? "normal" : "bouncy") },
   { key: "camDist", label: "Camera distance (bike and car)", min: 0.5, max: 2.5, step: 0.1, def: 1, show: (x) => `${x.toFixed(1)}×` },
   { key: "camSmooth", label: "Camera follow", min: 0.3, max: 2, step: 0.1, def: 1, show: (x) => (x < 0.8 ? "loose" : x > 1.3 ? "tight" : "normal") },
   { key: "fov", label: "Field of view (walking)", min: 50, max: 100, step: 1, def: 70, show: (x) => `${x}°` },
@@ -677,7 +679,9 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     }
   });
   const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
-  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding });
+  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding,
+    inWater: (p) => waterPolys.some((poly) => { const b = poly.box ??= ringBox(poly[0]);
+      return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && insideRing(p, poly[0]) && !poly.slice(1).some((r) => insideRing(p, r)); }) });
   scene.add(infra.group);
   disposables.push(infra);
   // Bridge pillars are obstacles when walking underneath.
@@ -698,6 +702,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   // Streets at ground level (not railways or footpaths), so walking can start on one.
   const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
   const decks = infra.decks;
+  active.decks = decks;      // handy for checking from the console
   const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
   // Roads a car can use (carriageways, bridges included), with their half widths.
   const drivable = lines.filter((l) => !l.way.rail && !l.way.path && l.way.id !== "track").map((l) => ({ pts: l.pts, half: l.way.carriage / 2 }));
@@ -1231,7 +1236,7 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
         return true;
       }
     }
-    speedNow = -speedNow * 0.25;
+    speedNow = -speedNow * settings.bounce;      // bounce back off the obstacle (the setting)
     return false;
   }
 
@@ -1245,7 +1250,10 @@ function makeWalker({ scene, drivable = [], camera, canvas, controls, areaLocal,
       return;
     }
     const T = tuned(travel), dt = Math.min(lastDt, 0.1);
-    vehicles.update({ x: pos[0], y: pos[1], h, yaw, dist: distRun, steer: steerNow, lean: leanNow, roll: leanNow, pitch: pitchNow });
+    // Wheels on the surface you see: roads and paths are drawn a little above the bare ground;
+    // on a bridge deck, h already is the deck.
+    const onDeck = h - ground(pos) > 0.5;
+    vehicles.update({ x: pos[0], y: pos[1], h: h + (onDeck ? 0.02 : 0.22), yaw, dist: distRun, steer: steerNow, lean: leanNow, roll: leanNow, pitch: pitchNow });
     // The orbit swings back behind when moving and left alone for a moment.
     orbitIdle += dt;
     if (Math.abs(speedNow) > 0.8 && orbitIdle > 1.2) {

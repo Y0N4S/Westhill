@@ -31,7 +31,7 @@ cars carry on into neighbouring areas like walking.
 
 The **gear** under the three icons opens the control settings, which apply at once and are kept in the browser: mouse
 and touch look sensitivity, inverted up/down look, walking speed, cycling and driving top speeds (shown in km/h),
-steering sensitivity, camera distance and how tightly it follows (bike and car), field of view when walking, and the
+steering sensitivity, collision bounce (from stopping dead to bouncy), camera distance and how tightly it follows (bike and car), field of view when walking, and the
 minimap on or off; **Reset to defaults** puts them back.
 
 **Navigation** ([`viewer/nav3d.js`](viewer/nav3d.js)): type a place or address in **Where to?** at the top of the 3D
@@ -129,7 +129,11 @@ top of each type:
 
 Centre lines are yellow in the Americas and white elsewhere. Markings, sidewalks and barriers stop short of junctions;
 zebra crossings are painted where footpaths cross streets. Bridges are built by type: concrete parapets on hammerhead
-piers for roads, steel through-trusses for railways, posts and handrails for footbridges.
+piers for roads, steel through-trusses for railways, posts and handrails for footbridges. A deck follows the line between the
+ground at its two ends, so it spans a valley level, and rises only where something passes underneath: water
+(2.5 m clear), a path (3 m), a road (5 m) or a railway (5.5 m), plus the deck itself, with ramps no steeper than a
+road (7%), path (10%) or railway (3%) allows, and comes down to meet the ground at its ends. Upper levels of stacked
+interchanges go a storey higher.
 
 ### Plants
 

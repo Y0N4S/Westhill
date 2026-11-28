@@ -734,7 +734,8 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
     pitch = Math.max(-1.4, Math.min(1.4, pitch - dy * k));
   }
 
-  const onKeyDown = (e) => { if (w.on) { keys.add(e.code); if (e.code.startsWith("Arrow")) e.preventDefault(); } };
+  const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable;
+  const onKeyDown = (e) => { if (w.on && !typing(e)) { keys.add(e.code); if (e.code.startsWith("Arrow")) e.preventDefault(); } };
   const onKeyUp = (e) => keys.delete(e.code);
   const onLockedMove = (e) => { if (w.on && document.pointerLockElement === canvas) turn(e.movementX, e.movementY, 0.0022); };
 

@@ -22,12 +22,80 @@
   #back:hover { border-color: var(--accent); color: var(--accent); }
   #back[hidden] { display: none; }
   #here { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
-  #account {
-    position: absolute; top: 14px; right: 54px; z-index: 5; padding: 6px 11px; font: inherit; font-size: 12.5px;
+  #topright { position: absolute; top: 14px; right: 54px; z-index: 5; display: flex; gap: 6px; }
+  #account, #people {
+    padding: 6px 11px; font: inherit; font-size: 12.5px; position: relative;
     background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
   }
-  #account:hover { color: var(--accent); }
-  #account[hidden] { display: none; }
+  #account:hover, #people:hover { color: var(--accent); }
+  #account[hidden], #people[hidden], #v3-people[hidden] { display: none; }
+  .badge {
+    position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+    background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+  }
+  .badge[hidden] { display: none; }
+
+  /* People panel */
+  #social {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100vw); z-index: 30; display: flex; flex-direction: column;
+    background: #fff; color: var(--ink); box-shadow: -4px 0 18px rgba(0, 0, 0, 0.18); font-size: 14px;
+  }
+  #social[hidden] { display: none; }
+  #social header { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px; border-bottom: 1px solid #ece7df; }
+  #social header h3 { margin: 0; font-size: 17px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #social header button { border: 1px solid #d6cfc4; background: #fff; color: var(--ink); cursor: pointer; font: inherit; height: 30px; min-width: 30px; }
+  #social header button:hover { border-color: var(--accent); color: var(--accent); }
+  #social header [hidden] { display: none; }
+  #social-calls { display: flex; gap: 6px; }
+  #social-body { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .s-tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+  .s-tabs button { flex: 1; padding: 7px 4px; border: 1px solid #e2dcd2; background: #faf8f4; cursor: pointer; font: inherit; font-size: 13px; }
+  .s-tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .s-count { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
+  .s-row { display: flex; align-items: center; gap: 10px; padding: 7px 6px; border-bottom: 1px solid #f1ede6; }
+  .s-click { cursor: pointer; }
+  .s-click:hover { background: #faf6ef; }
+  .s-avatar { width: 34px; height: 34px; flex: none; border-radius: 50%; background: #e8dccb; display: grid; place-items: center; font-weight: 700; }
+  .s-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .s-name b, .s-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .s-name small, .s-note, .s-me { color: var(--muted); font-size: 12px; }
+  .s-btn { padding: 6px 10px; border: 1px solid #d6cfc4; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+  .s-btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .s-btn:hover { border-color: var(--accent); }
+  .s-btn.primary:hover { background: var(--accent); border-color: var(--accent); }
+  .s-input { width: 100%; padding: 9px 10px; border: 1px solid #d6cfc4; font: inherit; resize: none; }
+  .s-input:focus { outline: 2px solid rgba(194, 65, 12, 0.35); border-color: var(--accent); }
+  .s-empty { color: var(--muted); text-align: center; margin: 18px 0; }
+  .s-error { color: #b42318; min-height: 1em; }
+  .s-setup { display: flex; flex-direction: column; gap: 10px; }
+  .s-me { margin-top: auto; padding-top: 10px; text-align: center; }
+  #social-body h4 { margin: 12px 0 2px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  #s-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 4px 0; min-height: 0; }
+  .s-day { align-self: center; font-size: 11.5px; color: var(--muted); margin: 8px 0 2px; }
+  .s-msg { max-width: 80%; align-self: flex-start; background: #f1ede6; padding: 7px 10px; border-radius: 12px 12px 12px 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .s-msg.mine { align-self: flex-end; background: var(--ink); color: #fff; border-radius: 12px 12px 3px 12px; }
+  .s-msg time { display: block; font-size: 10.5px; opacity: 0.6; margin-top: 2px; text-align: right; }
+  .s-compose { display: flex; gap: 6px; }
+  .s-link { align-self: center; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
+
+  /* Calls */
+  #call { position: fixed; inset: 0; z-index: 40; background: #14130f; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+  #call[hidden] { display: none; }
+  #call-remote { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
+  #call.video #call-remote { display: block; }
+  #call-local { position: absolute; right: 16px; top: 16px; width: min(28vw, 180px); aspect-ratio: 3 / 4; object-fit: cover; display: none; border: 2px solid #fff; background: #000; transform: scaleX(-1); }
+  #call.video #call-local { display: block; }
+  #call-info { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
+  #call.video #call-info { position: absolute; top: 24px; left: 24px; align-items: flex-start; }
+  #call-avatar { width: 96px; height: 96px; border-radius: 50%; background: #3a362f; display: grid; place-items: center; font-size: 40px; font-weight: 700; }
+  #call.video #call-avatar { display: none; }
+  #call-name { margin: 0; font-size: 24px; }
+  #call-status { font-size: 15px; opacity: 0.85; }
+  #call-buttons { position: absolute; bottom: 36px; display: flex; gap: 12px; }
+  #call-buttons button { padding: 12px 20px; border: 0; border-radius: 26px; font: inherit; font-size: 15px; font-weight: 650; cursor: pointer; background: #3a362f; color: #fff; }
+  #call-buttons button[hidden] { display: none; }
+  #call-accept { background: #15803d !important; }
+  #call-decline, #call-hangup { background: #b42318 !important; }
   #tip {
     position: absolute; z-index: 6; pointer-events: none; display: none; background: #1f1d1a; color: #fff;
     font-size: 12.5px; padding: 5px 9px; white-space: nowrap; transform: translate(12px, 12px);
@@ -81,6 +149,12 @@
     position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
     background: rgba(255, 255, 255, 0.92); border: 2px solid #1f1d1a;
   }
+  #v3-people {
+    position: absolute; top: 14px; right: 92px; padding: 8px 13px; font: inherit; font-size: 13px;
+    background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  }
+  #v3-people:hover { color: var(--accent); }
   #v3-logout {
     position: absolute; top: 14px; right: 14px; padding: 8px 13px; font: inherit; font-size: 13px;
     background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
@@ -102,7 +176,10 @@
   <button id="back" type="button" aria-label="Back up one level" title="Back" hidden>‹</button>
   <h2 id="here">World</h2>
 </div>
-<button id="account" type="button" hidden>Log out</button>
+<div id="topright">
+  <button id="people" type="button" hidden>People <span id="people-badge" class="badge" hidden></span></button>
+  <button id="account" type="button" hidden>Log out</button>
+</div>
 <div id="tip"></div>
 <div id="loading">Loading…</div>
 <button id="btn3d" type="button" hidden>
@@ -117,6 +194,7 @@
   </div>
   <div id="v3-status" role="status"></div>
   <div id="v3-hint"></div>
+  <button id="v3-people" type="button" hidden>People <span id="v3-people-badge" class="badge" hidden></span></button>
   <button id="v3-logout" type="button" hidden>Log out</button>
   <canvas id="v3-mini" hidden aria-label="Minimap"></canvas>
   <div id="v3-stick" hidden><div id="v3-knob"></div></div>
@@ -124,6 +202,34 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><circle cx="12" cy="4" r="2"/><path d="M12 7v7M8 22l4-8 4 8M7 11h10"/></svg>
     <span id="v3-walk-label">Walk</span>
   </button></div>
+<aside id="social" hidden aria-label="People">
+  <header>
+    <button id="social-back" type="button" aria-label="Back to people" hidden>‹</button>
+    <h3 id="social-title">People</h3>
+    <span id="social-calls" hidden>
+      <button id="social-voice" type="button" title="Voice call">Call</button>
+      <button id="social-video" type="button" title="Video call">Video</button>
+    </span>
+    <button id="social-close" type="button" aria-label="Close">✕</button>
+  </header>
+  <div id="social-body"></div>
+</aside>
+<div id="call" hidden>
+  <video id="call-remote" autoplay playsinline></video>
+  <video id="call-local" autoplay playsinline muted></video>
+  <div id="call-info">
+    <div id="call-avatar"></div>
+    <h2 id="call-name"></h2>
+    <div id="call-status"></div>
+  </div>
+  <div id="call-buttons">
+    <button id="call-accept" type="button" hidden>Accept</button>
+    <button id="call-decline" type="button" hidden>Decline</button>
+    <button id="call-mute" type="button" hidden>Mute</button>
+    <button id="call-camera" type="button" hidden>Camera off</button>
+    <button id="call-hangup" type="button" hidden>Hang up</button>
+  </div>
+</div>
 <script type="importmap">{ "imports": { "three": "./lib/three/three.module.js" } }</script><script src="lib/pmtiles.js"></script>
 <script src="lib/supabase.js"></script>
 <script type="module" src="app.js"></script>

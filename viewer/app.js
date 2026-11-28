@@ -25,6 +25,8 @@ if (user) {
   document.getElementById("account").addEventListener("click", doLogOut);
   document.getElementById("v3-logout").hidden = false;
   document.getElementById("v3-logout").addEventListener("click", doLogOut);
+  // People: friends, messages and calls (loaded after the map, so it doesn't slow the start).
+  import("./social.js").then((m) => m.initSocial(user)).catch((err) => console.warn("People unavailable:", err));
   // Every save also records the 3D view, if one is open, so it can be reopened next time.
   setExtraState(() => {
     const s = view3d?.get3DState();

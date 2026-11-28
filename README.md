@@ -19,6 +19,19 @@ that area in turn.
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
 
+## People: friends, messages, voice and video calls
+
+Signed-in users pick a name and username, find each other, send friend requests, message their friends (delivered
+live) and make voice or video calls, from the **People** button on the map or in 3D.
+
+Setup, once: in the Supabase dashboard open **SQL Editor → New query**, paste [`supabase/social.sql`](supabase/social.sql)
+and run it. It creates the tables with row-level security: everyone signed in can search names, but only sees their
+own friendships, messages and call signals, and messages and calls are only possible between friends.
+
+Calls are peer to peer (WebRTC): the browsers exchange their call setup through Supabase, then audio and video go
+directly between them, never through a server. Public STUN servers help them connect; on some strict networks (some
+mobile carriers, company firewalls) a call needs a relay (TURN) server, which isn't set up, so the call can't connect.
+
 ## Run it
 
 Needs [Node.js](https://nodejs.org/) (no packages to install).

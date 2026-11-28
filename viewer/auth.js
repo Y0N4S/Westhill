@@ -67,7 +67,7 @@ async function flush(user) {
   const now = new Date().toISOString();
   const recent = [{ path, place, at: now }, ...(meta.recent || []).filter((r) => r.path !== path)].slice(0, RECENT);
   const { data, error } = await sb.auth.updateUser({
-    data: { path_v: 2, last_path: path, last_place: place, last_seen: now, recent, last_3d: null, ...extraState() } });
+    data: { path_v: 3, last_path: path, last_place: place, last_seen: now, recent, last_3d: null, ...extraState() } });
   if (error) console.warn("Couldn't save activity:", error.message);
   else Object.assign(user, data.user);
 }

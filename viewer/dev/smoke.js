@@ -48,26 +48,35 @@ export function start() {
     const step = (name, ok, note = "") => results.push({ step: name, ok: !!ok, note });
     try {
       await goTo("#/");
+      for (let i = 0; i < 40 && !(window.map?.loaded() && count("country")); i++) await wait(500);   // fresh page: map still loading
       step("world: countries shown", count("country") > 150, `${count("country")} countries`);
       await goTo("#/FR");
       step("France: regions", count("prov") >= 10, `${count("prov")} regions`);
       await goTo("#/FR/FR-IDF");
+      step("Ile-de-France: no districts, straight to cities", location.hash === "#/FR/FR-IDF/_", location.hash);
       step("Ile-de-France: cities", count("city") > 1000, `${count("city")} cities`);
-      await goTo("#/FR/FR-IDF/paris");
+      await goTo("#/FR/FR-IDF/_/paris");
       await settled(60000);
       step("Paris: neighbourhoods", count("hood") >= 2, `${count("hood")} neighbourhoods`);
       const hood = window.map.querySourceFeatures("hood")[0]?.properties.id;
       if (hood) {
-        await goTo(`#/FR/FR-IDF/paris/${hood}`);
+        await goTo(`#/FR/FR-IDF/_/paris/${hood}`);
         step("Paris neighbourhood: street map", !$("btn3d").hidden, hood);
         await threeD(results, "Paris neighbourhood");
       }
-      await goTo("#/CA/ON/toronto/agincourt-north/M1B%202W4");
+      await goTo("#/CA/ON/_/toronto/agincourt-north/M1B%202W4");
       step("Toronto postal code", $("here").textContent === "M1B 2W4", $("here").textContent);
       await threeD(results, "Toronto postal code");
       await goTo("#/ET/ET-OR");
+      step("Oromia: districts", count("dist") >= 5, `${count("dist")} districts`);
+      const district = window.map.querySourceFeatures("dist").filter((f) => f.properties.cities > 0)
+        .sort((a, b) => b.properties.cities - a.properties.cities)[0]?.properties.id;
+      await goTo(`#/ET/ET-OR/${district}`);
       const approx = window.map.querySourceFeatures("city").filter((f) => f.properties.approx).length;
-      step("Oromia: towns incl. approximate", count("city") > 100 && approx > 0, `${count("city")} towns, ${approx} approximate`);
+      step("Oromia district: towns incl. approximate", count("city") > 5 && approx > 0, `${district}: ${count("city")} towns, ${approx} approximate`);
+      document.getElementById("back").click();
+      await settled();
+      step("back from a district's towns: districts", location.hash === "#/ET/ET-OR", location.hash);
       await goTo("#/ET");
       step("Ethiopia: regions", count("prov") >= 10, `${count("prov")} regions`);
     } catch (err) {

@@ -1,6 +1,6 @@
 # World Map Explorer
 
-A drill-down map of the world: **world → country → region → city → neighbourhood**, and in Canada on down to
+A drill-down map of the world: **world → country → region → (district) → city → neighbourhood**, and in Canada on down to
 **postal code**.
 Every level is a clickable shape. Hover to highlight, click to zoom in and center, Esc or the trail at the top to go back up.
 Only the selected area and the parts it is made of are shown; everything else is cleared.
@@ -82,6 +82,10 @@ The extraction fills obviously missing pieces by fixed rules (each run prints ho
    area, marked as such: the land nearer to the place than to any other such place, within a radius from its
    population (about 1.7 km for 10,000 people, 5 km for 100,000; at most 20 km), never over a mapped town, inside
    its region. In Africa this covers cities, towns and villages; elsewhere cities and towns.
+
+5. **Sparse regions get a district level**: a region whose real mapped towns cover less than 30% of it, and that
+   has districts in the data (Ethiopia's zones, Kenya's sub-counties, US counties, …), opens onto its districts,
+   each with its towns. Parts of the region no district covers become "Rest of *region*".
 
 Cities are placed in the region they lie in (by location, else the nearest region), not by the region code they
 carry, which can be out of date.

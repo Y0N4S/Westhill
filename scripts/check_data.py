@@ -42,7 +42,7 @@ def main():
 
     world = viewer / "shapes" / "world"
     countries = check_collection(world / "countries.geojson.gz")
-    n_regions = n_cities = 0
+    n_regions = n_districts = n_cities = 0
     for c in (countries or {}).get("features", []):
         p, cc = c["properties"], c["properties"]["id"]
         if cc == "CA":
@@ -51,9 +51,21 @@ def main():
             regs = check_collection(world / cc / "regions.geojson.gz", p["regions"])
             for r in (regs or {}).get("features", []):
                 n_regions += 1
-                if r["properties"]["cities"]:
-                    check_collection(world / cc / f"{r['properties']['id']}.geojson.gz", r["properties"]["cities"])
-                    n_cities += r["properties"]["cities"]
+                rp = r["properties"]
+                if rp.get("districts"):   # rule 5: a district level, each with its own city list
+                    dists = check_collection(world / cc / rp["id"] / "districts.geojson.gz", rp["districts"])
+                    in_dists = 0
+                    for d in (dists or {}).get("features", []):
+                        n_districts += 1
+                        if d["properties"]["cities"]:
+                            check_collection(world / cc / rp["id"] / f"{d['properties']['id']}.geojson.gz", d["properties"]["cities"])
+                            in_dists += d["properties"]["cities"]
+                    if dists and in_dists != rp["cities"]:
+                        problems.append(f"{cc}/{rp['id']}: districts hold {in_dists} cities, region says {rp['cities']}")
+                    n_cities += rp["cities"]
+                elif rp["cities"]:
+                    check_collection(world / cc / f"{rp['id']}.geojson.gz", rp["cities"])
+                    n_cities += rp["cities"]
         elif p.get("cities"):
             check_collection(world / cc / "_.geojson.gz", p["cities"])
             n_cities += p["cities"]
@@ -80,7 +92,7 @@ def main():
     if plain:
         problems.append(f"{len(plain)} data files not compressed (run scripts/pack.py), e.g. {plain[0]}")
 
-    print(f"{len(countries['features']) if countries else 0} countries, {n_regions} regions, {n_cities} cities; "
+    print(f"{len(countries['features']) if countries else 0} countries, {n_regions} regions, {n_districts} districts, {n_cities} cities; "
           f"site {total / 1e6:.0f} MB in {len(files)} files")
     for w in warnings[:20]:
         print("warning:", w)

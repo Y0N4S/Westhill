@@ -1,33 +1,88 @@
-// Trees and grass in the 3D view, placed where the street-map tiles mark green areas:
-//   woods and forests      dense trees (leafy and conifer)
-//   parks, gardens, ...    a few scattered trees, and grass
-//   scrub, heath           shrubs
-//   lawns, meadows, ...    grass
-// Nothing goes on a road, in a building or in water, and everything stands on the terrain.
-// Positions come from a seeded random sequence per area, so everyone sees the same trees.
-// The map data has no individual trees, so these are representative, not surveyed.
+// Trees, shrubs, grass and flowers in the 3D view, placed where the street-map tiles mark green
+// areas, and street trees along streets with sidewalks:
+//   woods and forests      dense trees, a few shrubs
+//   parks, gardens, ...    scattered trees, grass and flowers
+//   scrub, heath           shrubs and grass
+//   lawns, meadows, ...    grass (and flowers in meadows)
+// Which plants grow depends on the biome, from the region and latitude: spruce, pine and birch in
+// the north; oak, maple, ash and plane trees in temperate places; umbrella pines, cypresses and
+// olives round the Mediterranean; date palms in dry countries; acacias and eucalyptus in East
+// Africa's highlands; tropical shade trees and palms near the equator; eucalyptus in Australia.
+// Every plant is grown from its species' parameters (flora3d.js); each species has a few variants
+// placed many times. Nearby plants are drawn in full, far ones as simple shapes (refreshed as the
+// camera moves). Everything moves in the wind. Positions come from a seeded random sequence per
+// area, so everyone sees the same plants. The map has no individual trees: they're representative.
 import * as THREE from "three";
+import { growSpecies, grassClump, flowerClump, windMaterial } from "./flora3d.js";
 
-// Per kind of area: square metres per tree / shrub / grass clump (0 = none).
+// Per kind of area: square metres per tree / shrub / grass clump / flower clump (0 = none), and
+// which species mix it uses.
 const KINDS = {
-  wood:   { tree: 45, shrub: 0, grass: 0 },
-  forest: { tree: 45, shrub: 0, grass: 0 },
-  scrub:  { tree: 0, shrub: 30, grass: 40 },
-  heath:  { tree: 0, shrub: 60, grass: 30 },
-  shrubbery: { tree: 0, shrub: 25, grass: 0 },
-  park:   { tree: 350, shrub: 0, grass: 14 },
-  recreation_ground: { tree: 600, shrub: 0, grass: 14 },
-  garden: { tree: 500, shrub: 250, grass: 18 },
-  grass:  { tree: 0, shrub: 0, grass: 14 },
-  grassland: { tree: 0, shrub: 0, grass: 12 },
-  meadow: { tree: 0, shrub: 0, grass: 12 },
-  golf_course: { tree: 900, shrub: 0, grass: 20 },
-  cemetery: { tree: 400, shrub: 0, grass: 18 },
-  village_green: { tree: 600, shrub: 0, grass: 14 },
+  wood:   { tree: 45, shrub: 400, grass: 0, flower: 0, mix: "forest" },
+  forest: { tree: 45, shrub: 400, grass: 0, flower: 0, mix: "forest" },
+  scrub:  { tree: 0, shrub: 30, grass: 40, flower: 0, mix: "park" },
+  heath:  { tree: 0, shrub: 60, grass: 30, flower: 300, mix: "park" },
+  shrubbery: { tree: 0, shrub: 25, grass: 0, flower: 0, mix: "park" },
+  park:   { tree: 350, shrub: 900, grass: 14, flower: 250, mix: "park" },
+  recreation_ground: { tree: 600, shrub: 0, grass: 14, flower: 0, mix: "park" },
+  garden: { tree: 500, shrub: 120, grass: 18, flower: 60, mix: "park" },
+  grass:  { tree: 0, shrub: 0, grass: 14, flower: 400, mix: "park" },
+  grassland: { tree: 0, shrub: 0, grass: 12, flower: 200, mix: "park" },
+  meadow: { tree: 0, shrub: 0, grass: 12, flower: 60, mix: "park" },
+  golf_course: { tree: 900, shrub: 0, grass: 20, flower: 0, mix: "park" },
+  cemetery: { tree: 400, shrub: 300, grass: 18, flower: 300, mix: "park" },
+  village_green: { tree: 600, shrub: 0, grass: 14, flower: 300, mix: "park" },
 };
-const MAX = { tree: 15000, shrub: 6000, grass: 60000 };
+const MAX = { tree: 15000, shrub: 6000, grass: 60000, flower: 8000 };
+const NEAR = 110;          // plants within this distance (m) of the camera are drawn in full
+const VARIANTS = 3;        // grown versions per species
 
-// A small fast seeded random generator (mulberry32).
+// Biomes: species mixes (weights) for forests, parks and streets, shrubs, the grass colour and
+// the share of streets with sidewalks that are lined with trees.
+export const BIOMES = {
+  boreal: { label: "Boreal", forest: { spruce: 5, pine: 3, birch: 2 }, park: { birch: 3, spruce: 2, maple: 2, pine: 1 },
+    street: { maple: 2, birch: 1 }, shrub: { juniper: 1, bush: 2 }, grass: "#6c8c47", street_p: 0.45 },
+  temperate: { label: "Temperate", forest: { oak: 3, maple: 2, ash: 2, birch: 1, spruce: 1, pine: 1 },
+    park: { oak: 3, maple: 3, ash: 2, plane: 1, willow: 1, spruce: 1, birch: 1 },
+    street: { maple: 3, plane: 2, ash: 2, oak: 1 }, shrub: { bush: 1 }, grass: "#5c8c3c", street_p: 0.7 },
+  mediterranean: { label: "Mediterranean", forest: { stonePine: 4, oak: 2, cypress: 1, olive: 1 },
+    park: { stonePine: 3, plane: 2, cypress: 2, olive: 2, palm: 1 }, street: { plane: 4, palm: 1, olive: 1 },
+    shrub: { bush: 2, dryBush: 1, juniper: 1 }, grass: "#86964f", street_p: 0.55 },
+  arid: { label: "Arid", forest: { acacia: 3, datePalm: 2, olive: 1 }, park: { datePalm: 4, olive: 2, acacia: 2, tropical: 1 },
+    street: { datePalm: 3, tropical: 1 }, shrub: { dryBush: 1 }, grass: "#a3a060", street_p: 0.4 },
+  highland: { label: "Highland savanna", forest: { eucalyptus: 4, acacia: 2, tropical: 2, cypress: 1 },
+    park: { acacia: 3, tropical: 3, eucalyptus: 2, palm: 1, cypress: 1 }, street: { tropical: 2, acacia: 1, eucalyptus: 1, palm: 1 },
+    shrub: { bush: 1, dryBush: 1 }, grass: "#86984a", street_p: 0.35 },
+  tropical: { label: "Tropical", forest: { tropical: 5, palm: 2 }, park: { tropical: 4, palm: 3 }, street: { tropical: 3, palm: 2 },
+    shrub: { bush: 1 }, grass: "#4c8733", street_p: 0.5 },
+  australian: { label: "Australian", forest: { eucalyptus: 6, tropical: 1 }, park: { eucalyptus: 4, plane: 1, palm: 1 },
+    street: { eucalyptus: 2, plane: 1 }, shrub: { dryBush: 1, bush: 1 }, grass: "#7d9247", street_p: 0.5 },
+};
+
+// The biome for a region (regionOf in classify3d.js) at a location.
+export function biomeOf(regionId, [lon, lat]) {
+  const a = Math.abs(lat);
+  if (a > 56 || regionId === "nordic") return "boreal";
+  switch (regionId) {
+    case "mediterranean": return "mediterranean";
+    case "france": return lat < 44.5 ? "mediterranean" : "temperate";
+    case "mena": return "arid";
+    case "subSaharan": return a < 7 && (lon < 30 || lon > 42) ? "tropical" : a > 22 ? (lon < 22 && lat < 0 ? "mediterranean" : "arid") : "highland";
+    case "southAsia": return lat < 24 ? "tropical" : "arid";
+    case "southeastAsia": return "tropical";
+    case "latinAmerica": return a < 23 ? "tropical" : lat < -30 && lat > -38 && lon < -69 ? "mediterranean" : "temperate";
+    case "northAmerica":
+      if (lat < 28) return "tropical";
+      if (lon < -115 && lat < 38) return "mediterranean";
+      if (lon < -100 && lat < 38) return "arid";
+      return lat > 52 ? "boreal" : "temperate";
+    case "eastAsia": return lat < 25 ? "tropical" : "temperate";
+    case "eastern": return lon > 50 && lat < 46 ? "arid" : "temperate";
+    case "oceania": return lon > 165 && lat < -33 ? "temperate" : a < 20 ? "tropical" : "australian";
+    default: return a < 23 ? "tropical" : "temperate";
+  }
+}
+
 function rng(seed) {
   let a = seed >>> 0;
   return () => {
@@ -38,6 +93,11 @@ function rng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+const weighted = (mix, r) => {
+  const e = Object.entries(mix), total = e.reduce((s, [, w]) => s + w, 0);
+  let x = r * total;
+  return e.find(([, w]) => (x -= w) < 0)?.[0] ?? e[0][0];
+};
 
 function insideRing([x, y], ring) {
   let inside = false;
@@ -67,15 +127,17 @@ function gridIndex(items, boxOf, cell = 25) {
 }
 const ringBox = (r) => r.reduce((b, [x, y]) => [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)], [Infinity, Infinity, -Infinity, -Infinity]);
 
-// areas: [{ kind, polys }] in local metres. buildings: footprint rings. roads: [{ pts, half }]
-// (half width). water: polygons. inside(p): in the area. ground(p): height. seed: per area.
-// Returns { group, trunks: [[x, y]...] (for walking collisions), dispose }.
-export function buildNature({ areas, buildings, roads, water, inside, ground, seed }) {
+// areas: [{ kind, polys }] in local metres. buildings: footprint rings. roads: [{ pts, half, way }]
+// (way: the road's type from classify3d.js). water: polygons. inside(p): in the area.
+// ground(p): height. seed: per area. biome: a BIOMES key.
+// Returns { group, trunks: [[x, y]...] (for walking collisions), update(camera, time), dispose }.
+export function buildNature({ areas, buildings, roads, water, inside, ground, seed, biome = "temperate" }) {
   const group = new THREE.Group();
   const disposables = [];
   const random = rng(seed);
+  const B = BIOMES[biome] || BIOMES.temperate;
 
-  // What may not have a tree or grass on it.
+  // What may not have a plant on it.
   const bAt = gridIndex(buildings, ringBox);
   const segs = [];
   for (const r of roads) for (let i = 1; i < r.pts.length; i++) segs.push({ a: r.pts[i - 1], b: r.pts[i], half: r.half });
@@ -88,126 +150,159 @@ export function buildNature({ areas, buildings, roads, water, inside, ground, se
     const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / l2));
     return Math.hypot(a[0] + t * vx - x, a[1] + t * vy - y) < half + margin;
   });
-  const blocked = (p, margin) => !inside(p) || onRoad(p, margin) || bAt(p[0], p[1]).some((i) => insideRing(p, buildings[i]))
+  // In a building, or (with a margin) within it of one, checked at four points round.
+  const nearBuilding = ([x, y], m) => bAt(x, y).some((i) => insideRing([x, y], buildings[i])
+    || (m > 0 && [[m, 0], [-m, 0], [0, m], [0, -m]].some(([dx, dy]) => insideRing([x + dx, y + dy], buildings[i]))));
+  const blocked = (p, margin) => !inside(p) || onRoad(p, margin) || nearBuilding(p, margin > 1 ? 1.5 : 0)
     || wAt(p[0], p[1]).some((i) => inPoly(p, water[i]));
 
   // How many of each to place per area, scaled down to the budget when there are too many.
-  const wanted = { tree: 0, shrub: 0, grass: 0 };
+  const kinds = ["tree", "shrub", "grass", "flower"];
+  const wanted = Object.fromEntries(kinds.map((k) => [k, 0]));
   const plans = areas.map((a) => {
     const k = KINDS[a.kind];
     const area = a.polys.reduce((s, p) => s + ringArea(p[0]) - p.slice(1).reduce((h, r) => h + ringArea(r), 0), 0);
     const n = {};
-    for (const t of ["tree", "shrub", "grass"]) { n[t] = k?.[t] ? area / k[t] : 0; wanted[t] += n[t]; }
-    return { a, n };
+    for (const t of kinds) { n[t] = k?.[t] ? area / k[t] : 0; wanted[t] += n[t]; }
+    return { a, n, mix: k?.mix || "park" };
   });
-  const scale = Object.fromEntries(Object.keys(MAX).map((t) => [t, Math.min(1, MAX[t] / (wanted[t] || 1))]));
+  const scale = Object.fromEntries(kinds.map((t) => [t, Math.min(1, MAX[t] / (wanted[t] || 1))]));
 
-  const spots = { tree: [], shrub: [], grass: [] };
-  for (const { a, n } of plans) {
+  // spots: { p, species } per plant.
+  const spots = { tree: [], shrub: [], grass: [], flower: [] };
+  for (const { a, n, mix } of plans) {
     for (const poly of a.polys) {
       const [x0, y0, x1, y1] = ringBox(poly[0]);
       const share = (ringArea(poly[0]) || 1) / (a.polys.reduce((s, p) => s + ringArea(p[0]), 0) || 1);
-      for (const t of ["tree", "shrub", "grass"]) {
+      for (const t of kinds) {
         const count = Math.round(n[t] * scale[t] * share);
         for (let i = 0, tries = 0; i < count && tries < count * 4; tries++) {
           const p = [x0 + random() * (x1 - x0), y0 + random() * (y1 - y0)];
-          if (!inPoly(p, poly) || blocked(p, t === "grass" ? 0.3 : 1.5)) continue;
-          spots[t].push(p);
+          if (!inPoly(p, poly) || blocked(p, t === "tree" ? 1.5 : t === "shrub" ? 0.8 : 0.3)) continue;
+          const species = t === "tree" ? weighted(B[mix], random()) : t === "shrub" ? weighted(B.shrub, random()) : null;
+          spots[t].push({ p, species });
           i++;
         }
       }
     }
   }
-
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  const color = new THREE.Color();
-  const place = (mesh, i, [x, y], s, sy, h, rot) => {
-    q.setFromAxisAngle(up, rot);
-    m4.compose(new THREE.Vector3(x, h, -y), q, new THREE.Vector3(s, sy, s));
-    mesh.setMatrixAt(i, m4);
-  };
-  const instanced = (geo, mat, count) => {
-    disposables.push(geo, mat);
-    const mesh = new THREE.InstancedMesh(geo, mat, count);
-    group.add(mesh);
-    return mesh;
-  };
-
-  // ---- trees: about a quarter conifers; trunk, then a canopy ----
-  const trees = spots.tree;
-  if (trees.length) {
-    const kinds = trees.map(() => random() < 0.27);   // true = conifer
-    const nCon = kinds.filter(Boolean).length, nLeaf = trees.length - nCon;
-    const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1, 6);
-    trunkGeo.translate(0, 0.5, 0);
-    const trunks = instanced(trunkGeo, new THREE.MeshLambertMaterial({ color: "#6b4f37" }), trees.length);
-    const leafGeo = new THREE.IcosahedronGeometry(1, 1);
-    const leaves = nLeaf ? instanced(leafGeo, new THREE.MeshLambertMaterial({ color: "#ffffff", flatShading: true }), nLeaf) : null;
-    const coneGeo = new THREE.ConeGeometry(1, 1, 7);
-    coneGeo.translate(0, 0.5, 0);
-    const cones = nCon ? instanced(coneGeo, new THREE.MeshLambertMaterial({ color: "#ffffff", flatShading: true }), nCon) : null;
-    let li = 0, ci = 0;
-    trees.forEach((p, i) => {
-      const g = ground(p), size = 0.75 + random() * 0.6, rot = random() * Math.PI * 2;
-      if (kinds[i]) {
-        const hgt = 9 * size;
-        place(trunks, i, p, 1, hgt * 0.25, g, rot);
-        place(cones, ci, p, 2.2 * size, hgt * 0.85, g + hgt * 0.18, rot);
-        cones.setColorAt(ci++, color.setHSL(0.36 + random() * 0.04, 0.42, 0.2 + random() * 0.06));
-      } else {
-        const hgt = 7.5 * size;
-        place(trunks, i, p, 1, hgt * 0.5, g, rot);
-        const r = 2.6 * size;
-        m4.compose(new THREE.Vector3(p[0], g + hgt * 0.5 + r * 0.55, -p[1]), q.setFromAxisAngle(up, rot),
-          new THREE.Vector3(r, r * (0.8 + random() * 0.3), r));
-        leaves.setMatrixAt(li, m4);
-        leaves.setColorAt(li++, color.setHSL(0.24 + random() * 0.08, 0.45 + random() * 0.15, 0.26 + random() * 0.1));
+  // Street trees: some streets with sidewalks are lined with one species, every 9-13 m, just
+  // beyond the sidewalk.
+  const STREET = new Set(["primary", "secondary", "tertiary", "minor", "pedestrian"]);
+  for (const r of roads) {
+    const w = r.way;
+    if (!w || !STREET.has(w.id) || !(w.sidewalk > 0 || w.id === "pedestrian") || random() > B.street_p) continue;
+    const species = weighted(B.street, random()), gap = 9 + random() * 4;
+    const off = (w.carriage ?? w.lane) / 2 + (w.sidewalk || 0) + 1.1;
+    let run = random() * gap;
+    for (let i = 1; i < r.pts.length; i++) {
+      const [ax, ay] = r.pts[i - 1], [bx, by] = r.pts[i], l = Math.hypot(bx - ax, by - ay);
+      if (!l) continue;
+      const nx = -(by - ay) / l, ny = (bx - ax) / l;
+      for (; run < l; run += gap) {
+        const cx = ax + (bx - ax) * run / l, cy = ay + (by - ay) * run / l;
+        for (const side of w.id === "pedestrian" ? [0] : [-1, 1]) {
+          const p = [cx + nx * off * side, cy + ny * off * side];
+          if (spots.tree.length < MAX.tree && !blocked(p, 1)) spots.tree.push({ p, species, street: true });
+        }
       }
-    });
-    for (const m of [trunks, leaves, cones]) if (m) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.computeBoundingSphere(); }
-  }
-
-  // ---- shrubs: low, wide blobs ----
-  if (spots.shrub.length) {
-    const geo = new THREE.IcosahedronGeometry(1, 0);
-    geo.translate(0, 0.6, 0);
-    const shrubs = instanced(geo, new THREE.MeshLambertMaterial({ color: "#ffffff", flatShading: true }), spots.shrub.length);
-    spots.shrub.forEach((p, i) => {
-      const s = 0.7 + random() * 0.8;
-      place(shrubs, i, p, s * 1.2, s, ground(p) - 0.1, random() * Math.PI * 2);
-      shrubs.setColorAt(i, color.setHSL(0.25 + random() * 0.07, 0.4, 0.24 + random() * 0.08));
-    });
-    shrubs.instanceMatrix.needsUpdate = true;
-    shrubs.instanceColor.needsUpdate = true;
-    shrubs.computeBoundingSphere();
-  }
-
-  // ---- grass: clumps of crossed blades ----
-  if (spots.grass.length) {
-    // Nine thin blades spread over a small patch, each leaning a little its own way.
-    const blades = [], br = rng(7);
-    for (let k = 0; k < 9; k++) {
-      const a = br() * Math.PI * 2, d = br() * 0.22, x = Math.cos(a) * d, z = Math.sin(a) * d;
-      const face = br() * Math.PI, w = 0.035, hgt = 0.35 + br() * 0.3;
-      const fx = Math.cos(face) * w, fz = Math.sin(face) * w;
-      const lean = br() * Math.PI * 2, lx = Math.cos(lean) * hgt * 0.3, lz = Math.sin(lean) * hgt * 0.3;
-      blades.push(x - fx, 0, z - fz, x + fx, 0, z + fz, x + lx, hgt, z + lz);
+      run -= l;
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(blades, 3));
-    geo.computeVertexNormals();
-    const grass = instanced(geo, new THREE.MeshLambertMaterial({ color: "#ffffff", side: THREE.DoubleSide }), spots.grass.length);
-    spots.grass.forEach((p, i) => {
-      const s = 0.8 + random() * 0.9;
-      place(grass, i, p, s, s * (0.8 + random() * 0.6), ground(p) - 0.02, random() * Math.PI * 2);
-      grass.setColorAt(i, color.setHSL(0.22 + random() * 0.08, 0.5 + random() * 0.15, 0.3 + random() * 0.12));
-    });
-    grass.instanceMatrix.needsUpdate = true;
-    grass.instanceColor.needsUpdate = true;
-    grass.computeBoundingSphere();
   }
 
-  return { group, trunks: spots.tree, dispose: () => disposables.forEach((d) => d.dispose()) };
+  // ---- trees and shrubs: grown per species, instanced; near ones in full ----
+  const time = { uTime: { value: 0 } };
+  const solid = windMaterial({}, time), twoSided = windMaterial({ side: THREE.DoubleSide }, time);
+  disposables.push(solid, twoSided);
+  const grown = new Map();
+  const variantsOf = (species) => {
+    if (!grown.has(species)) grown.set(species, growSpecies(species, VARIANTS, seed % 100000));
+    return grown.get(species);
+  };
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), color = new THREE.Color();
+  const bySet = new Map();      // species/variant -> { geo, items: [{ x, y, m, tint }] }
+  for (const t of ["tree", "shrub"]) {
+    for (const { p, species, street } of spots[t]) {
+      const vars = variantsOf(species), v = Math.floor(random() * vars.length), key = `${species}/${v}`;
+      if (!bySet.has(key)) bySet.set(key, { geo: vars[v], items: [] });
+      const s = street ? 0.65 + random() * 0.3 : 0.75 + random() * 0.5;
+      q.setFromAxisAngle(up, random() * Math.PI * 2);
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(p[0], ground(p) - 0.05, -p[1]), q, new THREE.Vector3(s, s * (0.9 + random() * 0.2), s));
+      const tint = new THREE.Color().setHSL(0.25 + (random() - 0.5) * 0.06, 0.15 + random() * 0.1, 0.92 + random() * 0.1);
+      bySet.get(key).items.push({ x: p[0], y: p[1], m, tint });
+    }
+  }
+  const sets = [];
+  for (const { geo, items } of bySet.values()) {
+    const make = (g) => {
+      if (!g) return null;
+      disposables.push(g);
+      const mesh = new THREE.InstancedMesh(g, solid, items.length);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      items.forEach((it, i) => mesh.setColorAt(i, it.tint));
+      group.add(mesh);
+      return mesh;
+    };
+    sets.push({ items, hi: make(geo.hi), lo: make(geo.lo) });
+  }
+  // Near ones in full, far ones simple (plants without a simple version always in full).
+  let last = null;
+  function refresh(cam) {
+    const reach = NEAR + Math.max(0, cam.y - 2) * 0.5;
+    for (const s of sets) {
+      let h = 0, l = 0;
+      for (const it of s.items) {
+        if (!s.lo || Math.hypot(it.x - cam.x, -it.y - cam.z) < reach) { s.hi.setMatrixAt(h, it.m); s.hi.setColorAt(h++, it.tint); }
+        else { s.lo.setMatrixAt(l, it.m); s.lo.setColorAt(l++, it.tint); }
+      }
+      for (const [mesh, n] of [[s.hi, h], [s.lo, l]]) {
+        if (!mesh) continue;
+        mesh.count = n;
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  // ---- grass and flowers: a few clump shapes, tinted per clump ----
+  const clumps = (list, geos, mat, tintOf, sizeOf) => {
+    geos.forEach((g) => disposables.push(g));
+    if (!list.length) return;
+    const groups = geos.map(() => []);
+    for (const s of list) groups[Math.floor(random() * geos.length)].push(s);
+    geos.forEach((g, gi) => {
+      const items = groups[gi];
+      if (!items.length) return;
+      const mesh = new THREE.InstancedMesh(g, mat, items.length);
+      items.forEach(({ p }, i) => {
+        const s = sizeOf();
+        q.setFromAxisAngle(up, random() * Math.PI * 2);
+        m4.compose(new THREE.Vector3(p[0], ground(p) - 0.02, -p[1]), q, new THREE.Vector3(s, s * (0.8 + random() * 0.6), s));
+        mesh.setMatrixAt(i, m4);
+        if (tintOf) mesh.setColorAt(i, tintOf());
+      });
+      mesh.computeBoundingSphere();
+      group.add(mesh);
+    });
+  };
+  const grassColor = new THREE.Color(B.grass);
+  clumps(spots.grass, [grassClump(9, 7), grassClump(12, 11, 1.3), grassClump(7, 13, 0.8)], twoSided,
+    () => color.copy(grassColor).offsetHSL((random() - 0.5) * 0.05, (random() - 0.5) * 0.1, (random() - 0.5) * 0.08), () => 0.8 + random() * 0.9);
+  clumps(spots.flower, ["#f2d64b", "#f4f1ea", "#b07acb", "#d9534f", "#f29b38"].map((c, i) => flowerClump(c, 31 + i)), twoSided,
+    null, () => 0.9 + random() * 0.5);
+
+  return {
+    group,
+    trunks: spots.tree.map((s) => s.p),
+    counts: Object.fromEntries([...bySet].map(([k, v]) => [k, v.items.length])),
+    update(camera, t) {
+      time.uTime.value = t;
+      const c = camera.position;
+      if (!last || Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z) > 6) { refresh(c); last = c.clone(); }
+    },
+    dispose: () => disposables.forEach((d) => d.dispose()),
+  };
 }
 
 // The kind of green area a tile feature is, or null (landcover and landuse layers).

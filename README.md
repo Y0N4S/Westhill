@@ -9,7 +9,7 @@ Country, region and city choices are drawn purely from the extracted shapes. Onc
 Outside Canada, a city's neighbourhoods are loaded live from OpenStreetMap when the city opens.
 
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
-(cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, each built procedurally by type (see *Procedural buildings and infrastructure* below), with trees (dense in woods, scattered in parks, shrubs in scrub) and grass on lawns, meadows and parks, placed from the map's green areas (the map has no individual trees, so they are representative), with address pins at postal-code level.
+(cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, each built procedurally by type (see *Procedural buildings and infrastructure* below), with procedurally grown trees, shrubs, grass and flowers in the map's green areas and along streets (see *Plants* below; the map has no individual trees, so they are representative), with address pins at postal-code level.
 Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
 **Walk** switches to first person at eye height (1.7 m), keeping half a metre from walls, starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
@@ -100,6 +100,38 @@ top of each type:
 Centre lines are yellow in the Americas and white elsewhere. Markings, sidewalks and barriers stop short of junctions;
 zebra crossings are painted where footpaths cross streets. Bridges are built by type: concrete parapets on hammerhead
 piers for roads, steel through-trusses for railways, posts and handrails for footbridges.
+
+### Plants
+
+Trees, palms, shrubs, grass and flowers are grown procedurally ([`viewer/flora3d.js`](viewer/flora3d.js)) and placed
+by [`viewer/nature3d.js`](viewer/nature3d.js). The approach follows open-source generators on GitHub,
+[ez-tree](https://github.com/dgreenheck/ez-tree) (MIT), [proctree.js](https://github.com/supereggbert/proctree.js)
+(BSD) and [three-grass-demo](https://github.com/James-Smyth/three-grass-demo) (MIT), reimplemented for this map
+(no code copied). A seeded skeleton is grown first: a trunk, then branch levels, each with its own table of child
+count, angle, start along the parent, length, taper, gnarliness and a pull up or down that bends thin branches most.
+Children are spread evenly along the parent at shuffled angles. The skeleton is then meshed as tapered tubes with
+low-poly leaf clumps (or conifer tiers, palm fronds, flame-shaped columns), and every vertex gets a sway weight for
+the wind.
+
+| Species | Form |
+|---|---|
+| Oak, maple, ash, plane tree, birch, willow (weeping) | branching broadleaf |
+| Scots pine, umbrella pine | tall bare trunk, flat clumped crown |
+| Spruce, fir, juniper | stacked drooping tiers |
+| Cypress, poplar | narrow flame-shaped column |
+| Olive | short gnarled trunk, grey-green crown |
+| Umbrella acacia | spreading branches, flat top |
+| Eucalyptus | tall pale trunk, sparse high crown |
+| Tropical shade tree | wide dense crown |
+| Palm, date palm | ringed curving trunk, arching fronds, dead fronds, fruit |
+| Bush, dry-country bush | clustered clumps |
+
+Which species grow depends on the **biome**, from the region and latitude: boreal (spruce, pine, birch), temperate
+(oak, maple, ash, plane), Mediterranean (umbrella pine, cypress, olive, plane, palm), arid (date palm, olive, acacia),
+highland savanna as in Addis Ababa or Nairobi (acacia, eucalyptus, shade trees, cypress), tropical (shade trees,
+palms) and Australian (eucalyptus). Woods are dense, parks scattered, with grass and flowers on lawns and meadows;
+some streets with sidewalks are lined with one species. Each species is grown in three variants, placed many times
+turned, scaled and tinted; plants near the camera are drawn in full and far ones as a few simple clumps.
 
 ## People: friends, messages, voice and video calls
 

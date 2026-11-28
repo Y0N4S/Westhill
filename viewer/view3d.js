@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
-import { buildNature, greenKind } from "./nature3d.js";
+import { buildNature, greenKind, biomeOf } from "./nature3d.js";
 import { regionOf } from "./classify3d.js";
 import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
@@ -571,6 +571,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   if (!bld.empty) scene.add(new THREE.Mesh(keep(bld.geometry()), keep(buildingMaterial())));
   active.buildingTypes = types;   // handy for checking from the console
   active.region = region.id;
+  window.scene3d = active;   // handy for checking from the console
 
   // Address pins (postal-code level).
   if (addresses.length) {
@@ -627,9 +628,11 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
   const nature = buildNature({
     areas: green.map((f) => ({ kind: greenKind(f.properties),
       polys: polygonsOf(f.geometry).map((poly) => poly.map((ring) => toLocalRing(ring, project))) })),
-    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2 })),
-    water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground,
+    buildings: footprints.slice(), roads: lines.filter((l) => !l.bridge).map((l) => ({ pts: l.pts, half: l.way.total / 2, way: l.way })),
+    water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground, biome: biomeOf(region.id, [(aw + ae) / 2, (as + an) / 2]),
     seed: Math.floor(Math.abs(aw * 1e5 + as * 3e5 + ae * 7e5 + an * 11e5)) });
+  active.biome = biomeOf(region.id, [(aw + ae) / 2, (as + an) / 2]);
+  active.plants = nature.counts;
   scene.add(nature.group);
   disposables.push(nature);
   for (const [x, y] of nature.trunks) footprints.push([[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3], [x - 0.3, y + 0.3], [x - 0.3, y - 0.3]]);
@@ -665,6 +668,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     frame = requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 0.1);
     if (walk.on) { walk.update(dt); minimap.draw(walk.pos, walk.yaw()); } else controls.update();
+    nature.update(camera, clock.elapsedTime);        // wind, and which plants are drawn in full
     renderer.render(scene, camera);
     if (!shown) { shown = true; canvas.style.visibility = "visible"; }   // first frame of the new area
   };

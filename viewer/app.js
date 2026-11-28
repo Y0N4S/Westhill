@@ -158,12 +158,18 @@ map.on("load", async () => {
     map.addSource(L, { type: "geojson", data: EMPTY, promoteId: "id", attribution: L !== "country" ? undefined
       : '<a href="https://overturemaps.org" target="_blank">Overture Maps</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors</a>' });
     map.addSource(`${L}-labels`, { type: "geojson", data: EMPTY });
+    map.addSource(`${L}-dots`, { type: "geojson", data: EMPTY, promoteId: "id" });
   }
   map.addSource("addr", { type: "geojson", data: EMPTY });
 
   for (const L of LEVELS) {
     map.addLayer({ id: `${L}-fill`, type: "fill", source: L, paint: { "fill-color": ["get", "color"] } });
     map.addLayer({ id: `${L}-line`, type: "line", source: L, layout: { "line-join": "miter" } });
+    // Shapes too small to see at this level (a 2 km town in a 900 km region, a tiny island
+    // country) also get a dot, so there's something to click.
+    map.addLayer({ id: `${L}-dot`, type: "circle", source: `${L}-dots`, paint: {
+      "circle-color": ["get", "color"], "circle-radius": 6,
+      "circle-stroke-color": "#ffffff", "circle-stroke-width": 1.5 } });
   }
   for (const L of LEVELS) {
     map.addLayer({ id: `${L}-label`, type: "symbol", source: `${L}-labels`,
@@ -194,16 +200,38 @@ map.on("load", async () => {
   route();
 });
 
-function setLevelData(L, collection) {
+// within: the bbox of the area these shapes are shown in (default: all of them together).
+function setLevelData(L, collection, within = null) {
   data[L] = collection;
   map.getSource(L).setData(collection);
   map.getSource(`${L}-labels`).setData(fc(collection.features.map(largestPart)));
+  map.getSource(`${L}-dots`).setData(fc(tinyDots(collection.features, within)));
+}
+
+const sideOf = ([w, s, e, n]) => Math.max(e - w, (n - s) * 1.3);
+// A dot at the middle of each shape smaller than 1/120 of the area it's shown in.
+function tinyDots(features, within) {
+  if (!features.length) return [];
+  const extent = within || features.reduce((b, f) => {
+    const [w, s, e, n] = f.properties.bbox;
+    return [Math.min(b[0], w), Math.min(b[1], s), Math.max(b[2], e), Math.max(b[3], n)];
+  }, [Infinity, Infinity, -Infinity, -Infinity]);
+  const limit = sideOf(extent) / 120;
+  return features.filter((f) => f.properties.bbox && sideOf(f.properties.bbox) < limit).map((f) => {
+    const ring = largestPart(f).geometry.coordinates[0];
+    const xs = ring.map((c) => c[0]), ys = ring.map((c) => c[1]);
+    return { type: "Feature", properties: f.properties,
+      geometry: { type: "Point", coordinates: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2] } };
+  });
 }
 
 function setMode(L, mode, filter = null) {
   const vis = mode ? "visible" : "none";
   for (const kind of ["fill", "line", "label"]) map.setLayoutProperty(`${L}-${kind}`, "visibility", vis);
+  map.setLayoutProperty(`${L}-dot`, "visibility", mode && mode !== "frame" ? "visible" : "none");
   if (!mode) return;
+  map.setFilter(`${L}-dot`, filter);
+  map.setPaintProperty(`${L}-dot`, "circle-opacity", ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.9]);
   const m = MODES[mode];
   const sel = ["boolean", ["feature-state", "selected"], false];
   const hov = ["boolean", ["feature-state", "hover"], false];
@@ -221,9 +249,12 @@ function shownLevels() {
 }
 
 function hitAt(point) {
-  const layers = shownLevels().map((L) => `${L}-fill`);
-  for (const f of map.queryRenderedFeatures(point, { layers })) {
-    const L = f.layer.id.replace("-fill", "");
+  // Dots first (they sit on top), with a few pixels of slack so they're easy to hit on a phone.
+  const levels = shownLevels();
+  const box = [[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]];
+  const dots = map.queryRenderedFeatures(box, { layers: levels.map((L) => `${L}-dot`) });
+  for (const f of [...dots, ...map.queryRenderedFeatures(point, { layers: levels.map((L) => `${L}-fill`) })]) {
+    const L = f.layer.id.replace(/-(fill|dot)$/, "");
     if (path[LEVELS.indexOf(L)] === f.id) continue;      // the selected shape is a frame, not a button
     return { L, f };
   }
@@ -232,12 +263,12 @@ function hitAt(point) {
 
 function setHover(next) {
   if (hovered && (!next || next.L !== hovered.L || next.f.id !== hovered.id)) {
-    map.setFeatureState({ source: hovered.L, id: hovered.id }, { hover: false });
+    for (const source of [hovered.L, `${hovered.L}-dots`]) map.setFeatureState({ source, id: hovered.id }, { hover: false });
     hovered = null;
   }
   if (next && !hovered) {
     hovered = { L: next.L, id: next.f.id };
-    map.setFeatureState({ source: next.L, id: next.f.id }, { hover: true });
+    for (const source of [next.L, `${next.L}-dots`]) map.setFeatureState({ source, id: next.f.id }, { hover: true });
   }
 }
 
@@ -411,10 +442,11 @@ async function route() {
     setHover(null);
 
     // Data for every level along the path.
-    setLevelData("prov", provs);
-    setLevelData("city", cities);
-    setLevelData("hood", cityData && hood !== WHOLE ? colorize(cityData.hoods) : EMPTY);
-    setLevelData("pc", cityData ? colorize(cityData.postcodes) : EMPTY);
+    const hoodF0 = cityData && hood && hood !== WHOLE ? cityData.hoods.features.find((f) => f.properties.id === hood) : null;
+    setLevelData("prov", provs, countryF?.properties.bbox);
+    setLevelData("city", cities, (provF || countryF)?.properties.bbox);
+    setLevelData("hood", cityData && hood !== WHOLE ? colorize(cityData.hoods) : EMPTY, cityF?.properties.bbox);
+    setLevelData("pc", cityData ? colorize(cityData.postcodes) : EMPTY, (hoodF0 || cityF)?.properties.bbox);
 
     // Show only the selected area (outline) and the parts it is made of; clear everything else.
     // Inside a neighbourhood (or a town without neighbourhoods) the street map appears, masked to it.

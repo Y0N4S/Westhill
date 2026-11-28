@@ -11,6 +11,7 @@ Canada is left out below country level: the app uses the detailed Canadian shape
 Shapes are simplified to what the map needs at the zoom they are shown at.
 """
 import json
+import math
 import shutil
 import re
 import sys
@@ -24,6 +25,7 @@ import duckdb
 RELEASE = sys.argv[3] if len(sys.argv) > 3 else "2026-11-18.0"
 SRC = f"s3://overturemaps-us-west-2/release/{RELEASE}/theme=divisions/type=division_area/*"
 NOREGION = "_"          # region id for cities of countries without regions
+CITY_REGION_KM2 = 5000  # largest region also treated as a city (see below)
 DETAIL = {"country": 600, "region": 400, "locality": 150}   # outline points across a shape's width
 
 
@@ -147,6 +149,23 @@ def main():
             reg = regs[int(hits[0])]["region"]
         cities[cc][reg].append(s)
     print(f"regions and cities read in {time.time() - t:.0f}s", flush=True)
+
+    # A city that is a region of its own (Addis Ababa, Berlin, Vienna, Bangkok, ...) exists in the
+    # data only as the region. So a small region whose mapped towns cover less than half of it
+    # is also listed as a city inside itself.
+    added = 0
+    for cc, (tree, geoms, regs) in trees.items():
+        for geom, r in zip(geoms, regs):
+            lat = (r["bbox"][1] + r["bbox"][3]) / 2
+            km2 = geom.area * 111.32 ** 2 * math.cos(math.radians(lat))
+            if not geom.area or km2 > CITY_REGION_KM2:
+                continue
+            towns = [shapely.make_valid(to_shape(c["geometry"])) for c in cities[cc].get(r["region"], [])]
+            covered = shapely.union_all(towns).intersection(geom).area / geom.area if towns else 0
+            if covered < 0.5:
+                cities[cc][r["region"]].append({**r, "level": r.get("level")})
+                added += 1
+    print(f"{added} small regions also listed as cities", flush=True)
 
     shutil.rmtree(out, ignore_errors=True)   # no files left from earlier runs
     countries = []

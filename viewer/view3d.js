@@ -8,6 +8,7 @@ import { MapControls } from "./lib/three/MapControls.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind } from "./nature3d.js";
+import { regionOf } from "./classify3d.js";
 import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
@@ -42,7 +43,7 @@ function resetInput() {
 // neighbours: [{ geometry, title, path }] areas sharing a boundary that the walker can step into.
 // onChange: called when the view's mode changes, so the caller can save it.
 // onCross(neighbour, walkState): the walker stepped into a neighbour.
-export async function open3D({ area, title, style, addresses = [], neighbours = [], resume = null,
+export async function open3D({ area, title, style, country = null, addresses = [], neighbours = [], resume = null,
   onChange = () => {}, onCross = () => {} }) {
   const token = {};
   // Walking on from the area next door: keep the current scene on screen while the next one builds.
@@ -73,7 +74,7 @@ export async function open3D({ area, title, style, addresses = [], neighbours = 
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross });
+    buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
     if (resume?.mode === "walk") {
@@ -411,7 +412,7 @@ function mipChain(image) {
 // ---------- step 2: the 3D scene ----------
 const toLocalRing = (ring, project) => ring.map((c) => project(c));
 
-function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country }) {
   const project = makeProjection(area);
   // Ground height (m) at a local point, relative to the ground at the middle of the area.
   const [cw, cs, ce, cn] = area.properties.bbox;
@@ -534,6 +535,8 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     return out;
   };
 
+  // The region (by country) sets colourways and building habits; it also picks yellow or white centre lines.
+  const region = regionOf(country, [(cw + ce) / 2, (cs + cn) / 2]);
   const bld = buildingBuilder(), types = {};
   let count = 0;
   for (const { f, poly, local } of pieces) {
@@ -551,12 +554,13 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
     // building's, so its pieces line up). Type, roof, facade and details from the generators.
     const type = generateBuilding(bld, { poly: local, base: w.base, top, bottom, area: w.area, seed: w.seed, whole: w.pieces === 1,
-      landuse: useAt([(bx0 + bx1) / 2, (by0 + by1) / 2]), pois: poisIn(local[0]), colour: f.properties.colour });
+      landuse: useAt([(bx0 + bx1) / 2, (by0 + by1) / 2]), pois: poisIn(local[0]), colour: f.properties.colour, region });
     if (type) { types[type] = (types[type] || 0) + 1; count++; }
     if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under
   }
   if (!bld.empty) scene.add(new THREE.Mesh(keep(bld.geometry()), keep(buildingMaterial())));
   active.buildingTypes = types;   // handy for checking from the console
+  active.region = region.id;
 
   // Address pins (postal-code level).
   if (addresses.length) {
@@ -603,8 +607,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, la
     }
   });
   const inBuilding = ([x, y]) => (fpGrid.get(`${Math.floor(x / 25)},${Math.floor(y / 25)}`) || []).some((r) => insideRing([x, y], r));
-  const americas = (cw + ce) / 2 < -25;   // yellow centre lines in the Americas
-  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2), americas, blocked: inBuilding });
+  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2), americas: !!region.yellow, blocked: inBuilding });
   scene.add(infra.group);
   disposables.push(infra);
   // Bridge pillars are obstacles when walking underneath.

@@ -6,7 +6,7 @@
 // and church towers with spires. Windows, shopfronts, balconies and wall finishes are drawn on
 // the walls by the shader from a table per type, so they cost almost nothing.
 import * as THREE from "three";
-import { BUILDING_TYPES, TYPE_IDS, classifyBuilding, resolve, seeded, seedOf } from "./classify3d.js";
+import { BUILDING_TYPES, TYPE_IDS, classifyBuilding, regional, resolve, seeded, seedOf } from "./classify3d.js";
 import { Builder, V, orient, insideRing, distToRing, bestRect, walls, cap, box, signedArea } from "./mesh3d.js";
 
 export const ringArea = (r) => Math.abs(signedArea(r));
@@ -18,7 +18,8 @@ const FLAT_ROOFS = ["#bdbab3", "#cbc8c1", "#aeaca6", "#d5d2ca", "#a3a6a7", "#b8b
 export function buildingBuilder() { return new Builder(["aBase", "aStyle", "aFloor", "aSeed"]); }
 
 // spec: { poly (local plan polygon), base (ground height), top, bottom (m above the ground),
-//   area (whole building, m²), seed ([x, y]), whole (not cut at a tile edge), landuse, pois, colour }
+//   area (whole building, m²), seed ([x, y]), whole (not cut at a tile edge), landuse, pois, colour,
+//   region (regionOf: colourways and habits) }
 // Returns the building's type id.
 export function generateBuilding(b, spec) {
   const poly = orient(spec.poly);
@@ -32,9 +33,10 @@ export function generateBuilding(b, spec) {
   const type = classifyBuilding({ height: spec.top, minHeight: spec.bottom, area: spec.area, long: rect.L,
     short: Math.max(1, rect.W), rect: fill, landuse: spec.landuse, pois: spec.pois });
   const T = BUILDING_TYPES[type];
-  const p = resolve(T.params, rnd);
-  const wall = spec.colour && /^#[0-9a-f]{6}$/i.test(spec.colour) ? soften(spec.colour) : pick(T.walls, rnd);
-  const pitchedColor = pick(T.roofs, rnd);
+  const R = regional(type, spec.region);
+  const p = resolve(R.params, rnd);
+  const wall = spec.colour && /^#[0-9a-f]{6}$/i.test(spec.colour) ? soften(spec.colour) : pick(R.walls, rnd);
+  const pitchedColor = pick(R.roofs, rnd);
   const style = TYPE_IDS.indexOf(type);
   const z0 = spec.base + spec.bottom + 0.02, z1 = spec.base + spec.top;
 
@@ -43,7 +45,7 @@ export function generateBuilding(b, spec) {
   const fits = spec.whole && poly.length === 1 && ring.length <= 16 && fill > 0.8 && rect.W >= 3;
   let roof = type === "worship" ? "gable" : p.roof || "flat";
   if (!fits && roof !== "flat") roof = type === "house" && ring.length <= 14 && insideRing([rect.cx, rect.cy], ring) ? "pyramid" : "flat";
-  const roofColor = roof === "flat" || roof === "sawtooth" ? pick(FLAT_ROOFS, rnd) : pitchedColor;
+  const roofColor = roof === "flat" || roof === "sawtooth" ? pick(R.flat || FLAT_ROOFS, rnd) : pitchedColor;
   const pitch = p.pitch ?? 0.5;
   const rise = roof === "flat" ? 0 : roof === "sawtooth" ? Math.min(3.5, height * 0.3)
     : Math.min(height * (type === "worship" ? 0.5 : 0.42), rect.W / 2 * pitch, roof === "low" ? 2.5 : 7);
@@ -53,7 +55,8 @@ export function generateBuilding(b, spec) {
   const shop = BUILDING_TYPES[type].facade.shop ? SHOP_H : 0;
   const upper = Math.max(0.1, eave - z0 - shop);
   const floor = type === "industrial" && upper < 14 ? upper : upper / Math.max(1, Math.round(upper / T.facade.floor));
-  const seed = rnd() + (p.balcony ? 2 : 0);
+  // aSeed packs a random number (0-1), balconies (+2) and a regional wall finish (+4 × (finish + 1)).
+  const seed = rnd() + (p.balcony ? 2 : 0) + (R.finish != null ? 4 * (R.finish + 1) : 0);
   b.set({ aBase: z0 + shop, aStyle: style, aFloor: floor, aSeed: seed });
 
   // Set-back top (towers, offices): the top storeys stand back from the walls.
@@ -266,18 +269,20 @@ export function buildingMaterial() {
           float bay = A.x, sill = A.y, head = A.z, side = A.w;
           int mode = int(B.x + 0.5);
           float seed = fract(vSeed);
-          bool balcony = vSeed > 1.5;
+          bool balcony = mod(vSeed, 4.0) > 1.5;
+          float packed = floor(vSeed / 4.0);
+          float finish = packed > 0.5 ? packed - 1.0 : B.w;     // regional finish, else the type's
           float rel = vWPos.y - vBase;           // height above the shopfronts (or the ground)
           float shopH = B.z > 0.5 ? ${SHOP_H.toFixed(1)} : 0.0;
           float along = abs(vWNrm.x) > abs(vWNrm.z) ? vWPos.z : vWPos.x;
           vec3 wall = diffuseColor.rgb;
           // Wall finish, fading out where it would be finer than a pixel.
           float fine = clamp(1.0 - fwidth(rel) * 6.0, 0.0, 1.0);
-          if (B.w > 0.5 && B.w < 1.5) wall *= 1.0 - 0.07 * step(0.78, fract(rel / 0.3)) * fine;
-          else if (B.w > 1.5 && B.w < 2.5) {
+          if (finish > 0.5 && finish < 1.5) wall *= 1.0 - 0.07 * step(0.78, fract(rel / 0.3)) * fine;
+          else if (finish > 1.5 && finish < 2.5) {
             float course = floor(rel / 0.45);
             wall *= 1.0 + (cellHash(vec2(floor(along / 0.9 + mod(course, 2.0) * 0.5), course)) - 0.5) * 0.1 * fine;
-          } else if (B.w > 2.5) wall *= 1.0 - 0.09 * step(0.5, fract(along / 0.3)) * clamp(1.0 - fwidth(along) * 5.0, 0.0, 1.0);
+          } else if (finish > 2.5) wall *= 1.0 - 0.09 * step(0.5, fract(along / 0.3)) * clamp(1.0 - fwidth(along) * 5.0, 0.0, 1.0);
 
           vec3 dark = mix(vec3(0.13, 0.17, 0.22), vec3(0.18, 0.28, 0.31), FC[c].x);
           vec3 lit = mix(vec3(0.55, 0.64, 0.72), vec3(0.6, 0.74, 0.76), FC[c].x);
@@ -334,6 +339,6 @@ export function buildingMaterial() {
           diffuseColor.rgb = mix(detailed, average, clamp(grid * 2.0 - 0.5, 0.0, 1.0));
         }`);
   };
-  mat.customProgramCacheKey = () => "buildings-v5";
+  mat.customProgramCacheKey = () => "buildings-v6";
   return mat;
 }

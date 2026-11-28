@@ -561,7 +561,7 @@ async function route() {
     saveActivity(user, location.hash || "#/", name);
     // 3D view: offered for a neighbourhood (or a town without neighbourhoods) and a postal code.
     const level = pc ? "pc" : hood !== WHOLE ? "hood" : null;   // a whole town: its edge is the city's
-    current3D = area ? { area, title: name, addresses: pts, neighbours: level ? neighboursOf(level, area) : [] } : null;
+    current3D = area ? { area, title: name, country: cc, addresses: pts, neighbours: level ? neighboursOf(level, area) : [] } : null;
     $("btn3d").hidden = !current3D;
     if (crossing) {
       const r = crossing;

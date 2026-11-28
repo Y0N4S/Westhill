@@ -51,6 +51,27 @@ Pitched roofs need a whole, nearly rectangular footprint; others get a flat roof
 Windows, shopfronts, balconies, loading doors and wall finishes (siding, brick, ribbed metal) are drawn by the shader
 from each type's facade table, so they cost no geometry; storeys follow the real height.
 
+**Regions** (by country) are the colourways: wall and roof colours, wall finishes and building habits, applied on
+top of each type:
+
+| Region | Look |
+|---|---|
+| North America | brick and siding, shingle roofs (the types' own colours) |
+| Latin America and the Caribbean | pastel stucco, terracotta roofs, many flat-roofed houses |
+| France and Belgium | cream limestone, grey zinc and slate roofs, mansards on apartment blocks |
+| Britain and Ireland | red brick, slate roofs |
+| Netherlands and Denmark | dark brick, steep gables |
+| Central Europe | pastel render, steep red tile roofs |
+| Nordic countries | painted timber (Falun red, ochre, white), dark roofs |
+| Mediterranean | stucco in sand and ochre, low terracotta hip roofs |
+| Eastern Europe and Central Asia | panel blocks, coloured metal roofs |
+| North Africa and the Middle East | sand and whitewash, flat roofs with parapets |
+| Sub-Saharan Africa | rendered block in pastels, low corrugated metal roofs (grey, blue, green, rust) |
+| South Asia | painted concrete in bright colours, flat roofs |
+| East Asia | white and grey tile cladding, grey tile roofs |
+| Southeast Asia | pastel render, orange tile and metal roofs |
+| Australia and the Pacific | brick, steel roofs |
+
 **Ways**, classified from the tiles' class, subclass, one-way, ramp, service and surface:
 
 | Type | Cross-section and furniture |

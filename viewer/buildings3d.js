@@ -19,23 +19,26 @@ const hash = (x, y) => {
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
-const ringArea = (r) => Math.abs(r.reduce((a, [x1, y1], i) => { const [x2, y2] = r[(i + 1) % r.length]; return a + x1 * y2 - x2 * y1; }, 0)) / 2;
+export const ringArea = (r) => Math.abs(r.reduce((a, [x1, y1], i) => { const [x2, y2] = r[(i + 1) % r.length]; return a + x1 * y2 - x2 * y1; }, 0)) / 2;
 
 // Add style, colour and base height to a building's extruded geometry (no uv, so every piece can be
 // merged), and for a small house return a pitched roof piece too (else null).
 // ring: footprint in local metres; base: ground height under it; top: its height above the ground.
-export function detailBuilding(geo, ring, base, top, bottom) {
+// whole: for a building cut into pieces at tile edges, the whole building's area, a seed point so
+// every piece gets the same colour, and whether a roof is allowed (only on uncut buildings).
+export function detailBuilding(geo, ring, base, top, bottom, whole = {}) {
   geo.deleteAttribute("uv");
-  const area = ringArea(ring), height = top;
+  const area = whole.area ?? ringArea(ring), height = top;
   const style = height >= 30 ? TOWER : height <= 11 && area < 220 ? HOUSE : BLOCK;
-  const r = hash(ring[0][0], ring[0][1]);
+  const seed = whole.seed || ring[0];
+  const r = hash(seed[0], seed[1]);
   const palette = WALLS[style];
   color.set(palette[Math.floor(r * palette.length)]);
   paint(geo, color, base, style);
 
   // A hip roof for small, simple houses (whole buildings, not raised parts): every edge slopes up to
   // a ridge point over the middle.
-  if (style !== HOUSE || bottom > 0 || ring.length > 14 || area < 25) return null;
+  if (style !== HOUSE || bottom > 0 || whole.roof === false || ring.length > 14 || area < 25) return null;
   let cx = 0, cy = 0;
   const pts = ring.slice(0, -1);
   for (const [x, y] of pts) { cx += x; cy += y; }

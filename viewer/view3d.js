@@ -9,7 +9,7 @@ import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
 import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind } from "./nature3d.js";
-import { buildingMaterial, detailBuilding } from "./buildings3d.js";
+import { buildingMaterial, detailBuilding, ringArea } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -207,7 +207,7 @@ async function renderArea(area, style) {
     copy.getContext("2d").drawImage(m.getCanvas(), 0, 0, width, height);
     const b = m.getBounds();
     // The building layer is hidden on the floor but its data is still in the loaded tiles.
-    const buildings = m.querySourceFeatures("osm", { sourceLayer: "building" });
+    const buildings = tileBuildings(m.querySourceFeatures("osm", { sourceLayer: "building" }));
     // Roads, railways and bridges (tunnels are underground, so left out), and water.
     const roads = m.querySourceFeatures("osm", { sourceLayer: "transportation" })
       .filter((f) => ROAD_CLASSES.includes(f.properties.class) && f.properties.brunnel !== "tunnel");
@@ -221,6 +221,76 @@ async function renderArea(area, style) {
     box.remove();
   }
 }
+
+// A building that crosses a tile edge comes once per tile, each piece reaching a little past the
+// edge (the tiles' buffer), so the pieces overlap. Cut every piece to its own tile so they meet
+// exactly, and keep only the most detailed zoom when tiles of two zooms are loaded. Each building
+// comes out on its own, with `group` naming the whole building its pieces belong to: pieces of the
+// same feature that meet along a tile edge. (A feature can hold many buildings: some tiles merge
+// buildings of the same height into one.) Outlines marked hide_3d are left out: their parts (each
+// with its own height) are drawn instead, so drawing both would overlap.
+function tileBuildings(features) {
+  features = features.filter((f) => !f.properties.hide_3d);
+  const best = new Map();
+  for (const f of features) if (f.id != null) best.set(f.id, Math.max(best.get(f.id) ?? -1, f._z));
+  const out = [], cuts = new Map();   // cuts: feature id -> [{ piece, line, from, to }] along tile edges
+  for (const f of features) {
+    if (f.id != null && f._z !== best.get(f.id)) continue;
+    const n = 2 ** f._z;
+    const lon = (x) => x / n * 360 - 180;
+    const lat = (y) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
+    const box = [lon(f._x), lat(f._y + 1), lon(f._x + 1), lat(f._y)];
+    for (const poly of polygonsOf(f.geometry)) {
+      const outer = clipRing(poly[0], box);
+      if (outer.length < 4) continue;                   // the outline itself is in this tile
+      const piece = out.length;
+      out.push({ id: f.id, group: piece, properties: f.properties,
+        geometry: { type: "Polygon", coordinates: [outer, ...poly.slice(1).map((r) => clipRing(r, box)).filter((r) => r.length >= 4)] } });
+      if (f.id == null) continue;
+      // Stretches of the outline lying on the tile's edge: where it was cut.
+      for (let i = 0; i + 1 < outer.length; i++) {
+        const [p, q] = [outer[i], outer[i + 1]];
+        for (const [k, v] of [[0, box[0]], [0, box[2]], [1, box[1]], [1, box[3]]]) {
+          if (p[k] === v && q[k] === v) {
+            const list = cuts.get(f.id) || [];
+            list.push({ piece, line: `${k}:${v.toFixed(9)}`, from: Math.min(p[1 - k], q[1 - k]), to: Math.max(p[1 - k], q[1 - k]) });
+            cuts.set(f.id, list);
+          }
+        }
+      }
+    }
+  }
+  // Join pieces whose cuts lie on the same edge line and overlap along it.
+  const root = (i) => (out[i].group === i ? i : (out[i].group = root(out[i].group)));
+  for (const list of cuts.values()) {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      if (a.line === b.line && Math.min(a.to, b.to) - Math.max(a.from, b.from) > 1e-9) out[root(a.piece)].group = root(b.piece);
+    }
+  }
+  out.forEach((f, i) => { f.group = root(i); });
+  return out;
+}
+
+// Cut a closed ring to a lon/lat box (Sutherland-Hodgman; fine for any simple ring).
+function clipRing(ring, [w, s, e, n]) {
+  let pts = ring.slice(0, -1);
+  const edges = [[(p) => p[0] >= w, (a, b) => cutX(a, b, w)], [(p) => p[0] <= e, (a, b) => cutX(a, b, e)],
+                 [(p) => p[1] >= s, (a, b) => cutY(a, b, s)], [(p) => p[1] <= n, (a, b) => cutY(a, b, n)]];
+  for (const [inside, cut] of edges) {
+    const next = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      if (inside(a)) { next.push(a); if (!inside(b)) next.push(cut(a, b)); }
+      else if (inside(b)) next.push(cut(a, b));
+    }
+    pts = next;
+    if (pts.length < 3) return [];
+  }
+  return [...pts, pts[0]];
+}
+const cutX = (a, b, x) => [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])];
+const cutY = (a, b, y) => [a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), y];
 
 // A grid of the ground over a local box (x0..x1, y0..y1), `cell` metres apart, raised by `lift`,
 // with texture coordinates spanning the box (matching the street-map image over the same box).
@@ -431,25 +501,38 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, green, te
   }
 
   // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
-  const seen = new Set(), parts = [], footprints = [];
-  for (const f of buildings) {
+  // A building cut at tile edges comes in pieces: its style, colour and size come from the whole.
+  const seen = new Set(), parts = [], footprints = [], whole = new Map();
+  const pieces = buildings.flatMap((f) => polygonsOf(f.geometry).map((poly) => ({ f, poly, local: poly.map((r) => toLocalRing(r, project)) })));
+  for (const { f, local } of pieces) {
+    const w = whole.get(f.group) || { area: 0, base: Infinity, pieces: 0, seed: local[0][0] };
+    w.area += ringArea(local[0]);
+    for (const p of local[0]) if (p[0] < w.seed[0] || (p[0] === w.seed[0] && p[1] < w.seed[1])) w.seed = p;   // the same for every piece order
+    w.base = Math.min(w.base, ...local[0].map(ground));
+    w.pieces++;
+    whole.set(f.group, w);
+  }
+  for (const { f, poly, local } of pieces) {
     if (parts.length >= MAX_BUILDINGS) break;
     const top = Number(f.properties.render_height) || 8;
     const bottom = Number(f.properties.render_min_height) || 0;
     if (top <= bottom) continue;
-    for (const poly of polygonsOf(f.geometry)) {
+    {
       const ring = poly[0];
       if (ring.length < 4 || !insideArea(ring[0], areaPolys)) continue;
-      const key = `${ring[0][0].toFixed(6)},${ring[0][1].toFixed(6)},${ring.length},${top}`;
-      if (seen.has(key)) continue;  // the same building can come from neighbouring tiles
+      const key = `${ring[0][0].toFixed(7)},${ring[0][1].toFixed(7)},${ring.length},${top}`;
+      if (seen.has(key)) continue;  // the same piece can be listed twice
       seen.add(key);
-      const local = poly.map((r) => toLocalRing(r, project));
+      const w = whole.get(f.group);
       const g = new THREE.ExtrudeGeometry(shapeFrom(local), { depth: top - bottom, bevelEnabled: false });
       g.rotateX(-Math.PI / 2);
-      // Stand on the ground: the building's lowest corner, so no side floats on a slope.
-      const base = Math.min(...local[0].map(ground));
+      // Stand on the ground: the building's lowest corner, so no side floats on a slope (the whole
+      // building's, so its pieces line up).
+      const base = w.base;
       g.translate(0, base + bottom + 0.02, 0);
-      const roof = detailBuilding(g, local[0], base, top, bottom);   // style, colours, windows; a roof on small houses
+      // Style, colours, windows; a roof on small houses (whole ones: a roof can't be split at a tile edge).
+      const roof = detailBuilding(g, local[0], base, top, bottom,
+        { area: w.area, seed: w.seed, roof: w.pieces === 1 });
       parts.push(g);
       if (roof) parts.push(roof);
       if (bottom < EYE) footprints.push(local[0]);   // raised parts (bridges, overhangs) can be walked under

@@ -195,6 +195,25 @@ async function renderArea(area, style) {
   }
 }
 
+// Each level half the size of the one before, down to 1×1.
+function mipChain(image) {
+  const levels = [image];
+  let prev = image, w = image.width, h = image.height;
+  while (w > 1 || h > 1) {
+    w = Math.max(1, w >> 1);
+    h = Math.max(1, h >> 1);
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(prev, 0, 0, w, h);
+    levels.push(c);
+    prev = c;
+  }
+  return levels;
+}
+
 // ---------- step 2: the 3D scene ----------
 const toLocalRing = (ring, project) => ring.map((c) => project(c));
 function shapeFrom(localPolygon) {
@@ -234,6 +253,10 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neigh
   // Floor: the area's shape, textured with its street map.
   const texture = keep(new THREE.CanvasTexture(mapImage));
   texture.colorSpace = THREE.SRGBColorSpace;
+  // The smaller copies of the map used further away (mipmaps) are made here, not by the GPU:
+  // some GPUs make them black for colour-corrected textures, darkening the distant floor.
+  texture.mipmaps = mipChain(mapImage);
+  texture.generateMipmaps = false;
   texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const shapes = areaLocal.map(shapeFrom);
   const floorGeo = keep(new THREE.ShapeGeometry(shapes));

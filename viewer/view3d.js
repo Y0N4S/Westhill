@@ -6,7 +6,7 @@
 import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
 import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
-import { buildInfrastructure, deckHeightsAt, ROAD_CLASSES } from "./infra3d.js";
+import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
@@ -14,6 +14,7 @@ const R = 6378137;                 // Web Mercator earth radius (metres)
 const TEX_MAX = 2048;              // floor texture size (longest side, pixels)
 const MAX_BUILDINGS = 20000;
 const EYE = 1.7;                   // first-person eye height (metres)
+const SKY = "#dde7ef";             // background colour (also the neighbouring ground's)
 const WALK = 1.6, RUN = 6;         // metres per second
 const $ = (id) => document.getElementById(id);
 
@@ -218,11 +219,21 @@ function groundGrid(x0, y0, x1, y1, cell, ground, lift) {
   g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
-  return g;
+  // Height on the mesh at a point, following its triangles exactly (null outside the grid).
+  const hv = (i, j) => pos[(j * (nx + 1) + i) * 3 + 1];
+  const heightAt = ([x, y]) => {
+    const fx = ((x - x0) / (x1 - x0)) * nx, fy = ((y - y0) / (y1 - y0)) * ny;
+    if (fx < 0 || fy < 0 || fx > nx || fy > ny) return null;
+    const i = Math.min(nx - 1, Math.floor(fx)), j = Math.min(ny - 1, Math.floor(fy)), u = fx - i, v = fy - j;
+    const a = hv(i, j), b = hv(i + 1, j), c = hv(i, j + 1), d = hv(i + 1, j + 1);
+    return u + v <= 1 ? a + u * (b - a) + v * (c - a) : d + (1 - u) * (c - d) + (1 - v) * (b - d);
+  };
+  return { geometry: g, heightAt };
 }
 
 // White where the polygons are, over a local box: used to cut a ground grid to their shape.
-function maskTexture(polys, [x0, y0, x1, y1], width, height) {
+// fade: { fadeFrom, fadeTo } metres from the box's centre: fully shown inside fadeFrom, gone past fadeTo.
+function maskTexture(polys, [x0, y0, x1, y1], width, height, fade = null) {
   const c = document.createElement("canvas");
   c.width = width;
   c.height = height;
@@ -239,6 +250,16 @@ function maskTexture(polys, [x0, y0, x1, y1], width, height) {
     path.closePath();
   }
   g.fill(path, "evenodd");
+  if (fade) {
+    const cx = width / 2, cy = height / 2, k = width / (x1 - x0);
+    const grad = g.createRadialGradient(cx, cy, fade.fadeFrom * k, cx, cy, fade.fadeTo * k);
+    grad.addColorStop(0, "#fff");
+    grad.addColorStop(1, "#000");
+    g.globalCompositeOperation = "multiply";
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+    g.globalCompositeOperation = "source-over";
+  }
   const t = new THREE.CanvasTexture(c);
   t.generateMipmaps = false;
   t.minFilter = THREE.LinearFilter;
@@ -305,7 +326,10 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
   // Ground height (m) at a local point, relative to the ground at the middle of the area.
   const [cw, cs, ce, cn] = area.properties.bbox;
   const base = terrain.sample((cw + ce) / 2, (cs + cn) / 2);
-  const ground = ([x, y]) => { const [lon, lat] = project.inverse([x, y]); return terrain.sample(lon, lat) - base; };
+  const elevation = ([x, y]) => { const [lon, lat] = project.inverse([x, y]); return terrain.sample(lon, lat) - base; };
+  // Inside the floor, heights are read from the floor mesh itself (not the raw elevation), so
+  // everything placed on the ground sits exactly on what is drawn. Set once the floor is built.
+  let ground = elevation;
   const areaPolys = polygonsOf(area.geometry);
   const areaLocal = areaPolys.map((p) => p.map((ring) => toLocalRing(ring, project)));
   const nbLocal = neighbours.map((nb) => ({ nb,
@@ -315,12 +339,12 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, stencil: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color("#dde7ef");
+  scene.background = new THREE.Color(SKY);
 
   const [x0, y0] = project([area.properties.bbox[0], area.properties.bbox[1]]);
   const [x1, y1] = project([area.properties.bbox[2], area.properties.bbox[3]]);
   const size = Math.max(x1 - x0, y1 - y0, 60);
-  scene.fog = new THREE.Fog("#dde7ef", size * 2.5, size * 6);
+  scene.fog = new THREE.Fog(SKY, size * 2.5, size * 6);
 
   // Soft sky light plus a low sun from the south-west, so walls facing different ways shade differently.
   scene.add(new THREE.HemisphereLight("#eef4ff", "#9c8f7d", 0.9));
@@ -345,7 +369,9 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
   // area's shape by a mask. Lit, so slopes facing the sun are brighter (the colour is raised so
   // flat ground looks as bright as the map).
   const cell = Math.min(40, Math.max(3, size / 250));
-  const floorGeo = keep(groundGrid(tx0, ty0, tx1, ty1, cell, ground, 0));
+  const floorGrid = groundGrid(tx0, ty0, tx1, ty1, cell, elevation, 0);
+  const floorGeo = keep(floorGrid.geometry);
+  ground = (p) => floorGrid.heightAt(p) ?? elevation(p);
   const floorMask = keep(maskTexture(areaLocal, [tx0, ty0, tx1, ty1], mapImage.width, mapImage.height));
   // The floor also marks its pixels (stencil 1), so ground-level roads and water draw only on it.
   const floor = new THREE.Mesh(floorGeo, keep(new THREE.MeshLambertMaterial({ map: texture, color: new THREE.Color(1.25, 1.25, 1.25),
@@ -353,6 +379,20 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
     stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp })));
   floor.renderOrder = 0;
   scene.add(floor);
+
+  // Water: the floor mesh again, a little higher, cut to the water areas, so it lies exactly on the ground.
+  const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
+    .map((poly) => poly.map((ring) => ring.map((c) => project(c))).filter((r) => r.length >= 4));
+  if (waterPolys.length) {
+    const waterGeo = keep(floorGeo.clone());
+    waterGeo.translate(0, 0.08, 0);
+    const waterMask = keep(maskTexture(waterPolys, [tx0, ty0, tx1, ty1], 2048, 2048));
+    const waterMesh = new THREE.Mesh(waterGeo, keep(overGround(new THREE.MeshPhongMaterial({ color: "#4f86b0", specular: "#cfe3f5",
+      shininess: 90, alphaMap: waterMask, alphaTest: 0.5, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc,
+      stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp }))));
+    waterMesh.renderOrder = 1;
+    scene.add(waterMesh);
+  }
 
   // Edge of the area: a skirt from the ground down below the lowest point, so it reads as a solid tile.
   const depth = Math.max(4, size * 0.02);
@@ -363,11 +403,12 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
 
   // Neighbouring areas as plain ground, so it's clear where you can walk on to (their map loads
   // when you step onto them). Kept a little lower, so the area's own floor always wins at the edge.
+  // They are drawn in the background colour (unlit), so they blend into the sky around the area.
   if (nbLocal.length) {
     const ex = [x0 - (x1 - x0) / 2, y0 - (y1 - y0) / 2, x1 + (x1 - x0) / 2, y1 + (y1 - y0) / 2];
-    const nbGeo = keep(groundGrid(...ex, cell * 2, ground, -0.15));
+    const nbGeo = keep(groundGrid(...ex, cell * 2, elevation, -0.15).geometry);
     const nbMask = keep(maskTexture(nbLocal.flatMap((n) => n.polys), ex, 1024, 1024));
-    scene.add(new THREE.Mesh(nbGeo, keep(new THREE.MeshLambertMaterial({ color: "#d3ccbf", alphaMap: nbMask, alphaTest: 0.5 }))));
+    scene.add(new THREE.Mesh(nbGeo, keep(new THREE.MeshBasicMaterial({ color: SKY, alphaMap: nbMask, alphaTest: 0.5 }))));
   }
 
   // Buildings inside the area, extruded to their mapped heights. Footprints are kept for walking collisions.
@@ -432,10 +473,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, water, terrain, 
       if (line.length > 1) lines.push({ pts: line.map((c) => project(c)), cls: p.class, bridge: p.brunnel === "bridge", layer: p.layer });
     }
   }
-  const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
-    .map((poly) => poly.map((ring) => ring.slice(0, -1).map((c) => project(c))).filter((r) => r.length >= 3))
-    .filter((poly) => poly.length);
-  const infra = buildInfrastructure({ lines, water: waterPolys, inside: (pt) => insideArea(pt, areaLocal), ground });
+  const infra = buildInfrastructure({ lines, inside: (pt) => insideArea(pt, areaLocal), ground, step: Math.min(6, cell / 2) });
   scene.add(infra.group);
   disposables.push(infra);
   // Bridge pillars are obstacles when walking underneath.

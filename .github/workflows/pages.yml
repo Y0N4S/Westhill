@@ -24,6 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - run: rm -rf viewer/dev   # development-only files (the browser smoke test)
       - uses: actions/upload-pages-artifact@v4
         with:
           path: viewer

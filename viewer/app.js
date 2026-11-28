@@ -57,12 +57,13 @@ const SHAPES = "shapes";
 const WORLD_SHAPES = "shapes/world";
 
 // ---------- data ----------
+// Data files are stored gzip-compressed (name + ".gz", see scripts/pack.py) and unpacked here.
 const cache = new Map();
 async function getJSON(url) {
   if (!cache.has(url)) {
-    cache.set(url, fetch(url).then((r) => {
+    cache.set(url, fetch(`${url}.gz`).then((r) => {
       if (!r.ok) throw new Error(`${url}: ${r.status}`);
-      return r.json();
+      return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).json();
     }));
   }
   try { return await cache.get(url); } catch (e) { cache.delete(url); throw e; }

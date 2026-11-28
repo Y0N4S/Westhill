@@ -55,14 +55,22 @@ Coverage depends on OpenStreetMap: 97,779 postal codes and about 713,000 address
 
 ## Rebuild the data
 
-World levels (needs `pip install duckdb`; reads only the needed parts of the Overture release over the internet,
-about 5 minutes to download plus processing):
+Data files are stored gzip-compressed (`*.geojson.gz`, `*.json.gz`) and unpacked by the app in the browser, which
+keeps the published site small (about 230 MB instead of 820 MB).
+
+World levels (needs `pip install duckdb shapely`; reads only the needed parts of the Overture release over the
+internet):
 
 ```powershell
-python -P scripts/extract_world.py build viewer
+python -P scripts/extract_world.py build viewer                 # everything
+python -P scripts/extract_world.py build viewer --only ET,KE    # just these countries (seconds)
 ```
 
-The extraction fills obviously missing pieces by fixed rules (each run prints how many it applied):
+The first run downloads the data (about 5 minutes) and simplifies every shape (10–30 minutes); the simplified shapes
+are cached in `build/`, so later runs only redo the rules and files: a few minutes for the world, using all processor
+cores (`--jobs N` to use fewer), or seconds with `--only`. `--resimplify` rebuilds the cache.
+
+The extraction fills obviously missing pieces by fixed rules (each run prints how often each applied):
 
 1. **Uncovered parts of a country** (no region covers them, e.g. regions created after the data was made) become
    a region "Rest of *country*". Border slivers from simplification are ignored: a piece must survive shrinking by
@@ -70,9 +78,23 @@ The extraction fills obviously missing pieces by fixed rules (each run prints ho
 2. **Cities that are regions of their own** (Addis Ababa, Vienna, …) exist only as the region. A region under
    5,000 km² whose mapped towns cover less than half of it is also listed as a city inside itself.
 3. **Small countries with no mapped city** (under 5,000 km²) are listed as a city of their own.
+4. **Places mapped only as a point** (most towns and villages in Africa have no mapped boundary) get an approximate
+   area, marked as such: the land nearer to the place than to any other such place, within a radius from its
+   population (about 1.7 km for 10,000 people, 5 km for 100,000; at most 20 km), never over a mapped town, inside
+   its region. In Africa this covers cities, towns and villages; elsewhere cities and towns.
 
 Cities are placed in the region they lie in (by location, else the nearest region), not by the region code they
 carry, which can be out of date.
+
+Before publishing, check the data (about a minute; exits with an error if a file is missing or the site too big):
+
+```powershell
+python -P scripts/check_data.py viewer
+```
+
+In the browser (with login turned off, i.e. a blank key in `viewer/config.js`), `viewer/dev/smoke.js` walks the main
+screens and reports each step: run `(await import("/dev/smoke.js")).start()` in the console, then read
+`window.smoke`. It isn't published.
 
 Canada's detailed levels need Python 3 with `pip install osmium shapely`, and a Canada extract (6.5 GB) from
 [Geofabrik](https://download.geofabrik.de/north-america/canada.html).
@@ -82,6 +104,7 @@ python -P scripts/extract.py canada-latest.osm.pbf build viewer
 ```
 
 This takes about 20 minutes. The first pass filters the extract into `build/`; later runs reuse that unless `--refilter` is passed.
+It writes plain files; compress them afterwards with `python -P scripts/pack.py viewer`.
 
 ### Optional: offline street map
 

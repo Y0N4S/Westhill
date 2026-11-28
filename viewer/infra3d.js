@@ -23,50 +23,38 @@ export const ROAD_CLASSES = [...Object.keys(ROADS), "rail", "transit"];
 const DECK = 6;          // bridge deck height per bridge layer (m)
 const RAMP = 40;         // length over which a bridge comes down to the ground at a free end (m)
 const DECK_THICK = 0.8, RAIL_H = 1.0, PILLAR_EVERY = 30;
+const ABOVE = 0.12;      // extra lift of everything at ground level over the floor (m)
 
 // lines: [{ pts: [[x,y],...] local metres, cls, bridge, layer }]
 // inside(p): whether a local point is in the area. ground([x, y]): ground height there (m).
 // Returns { group, decks, pillars, dispose }; deck heights are absolute (same scale as ground).
-export function buildInfrastructure({ lines, water, inside, ground = () => 0 }) {
+// step: how finely ground-level lines are cut to follow the floor (m). Water is draped on the
+// floor by the 3D view itself.
+export function buildInfrastructure({ lines, inside, ground = () => 0, step = 6 }) {
   const group = new THREE.Group();
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
   // Ground pieces draw only where the floor is (stencil 1, written by the floor).
-  const onFloor = (mat) => Object.assign(mat, {
+  const onFloor = (mat) => overGround(Object.assign(mat, {
     stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc,
-    stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp });
-
-  // ---- water ----
-  if (water.length) {
-    const shapes = water.map((poly) => {
-      const s = new THREE.Shape(poly[0].map(([x, y]) => new THREE.Vector2(x, y)));
-      for (const h of poly.slice(1)) s.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
-      return s;
-    });
-    const g = keep(new THREE.ShapeGeometry(shapes));
-    g.rotateX(-Math.PI / 2);
-    const wp = g.attributes.position;   // water lies on the ground at each of its points
-    for (let i = 0; i < wp.count; i++) wp.setY(i, ground([wp.getX(i), -wp.getZ(i)]) + 0.05);
-    const m = keep(onFloor(new THREE.MeshPhongMaterial({ color: "#4f86b0", specular: "#cfe3f5", shininess: 90 })));
-    const mesh = new THREE.Mesh(g, m);
-    mesh.renderOrder = 1;
-    group.add(mesh);
-  }
+    stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp }));
 
   // ---- ground roads and rails ----
   const byColor = new Map();   // colour -> geometries (merged per colour)
   const add = (color, geo) => { if (!byColor.has(color)) byColor.set(color, []); byColor.get(color).push(geo); };
-  // Lines are cut into short pieces so they follow the ground's ups and downs.
+  // Lines are cut into short pieces, and every corner of every strip (both road edges, not just
+  // the centre line) takes the floor's height there plus a lift, so nothing dips under the ground.
+  const onGround = (lift) => (x, y) => ground([x, y]) + ABOVE + lift;
   for (const l of lines.filter((l) => !l.bridge)) {
-    const pts = resample(l.pts, 6), gh = pts.map(ground);
+    const pts = resample(l.pts, step);
     if (l.cls === "rail" || l.cls === "transit") {
-      add(RAIL.color, ribbon(pts, RAIL.w, (i) => gh[i] + RAIL.lift));
-      for (const side of [-1, 1]) add("#3d3f44", ribbon(offset(pts, side * RAIL.gauge / 2), 0.12, (i) => gh[i] + RAIL.lift + 0.12));
+      add(RAIL.color, ribbon(pts, RAIL.w, onGround(RAIL.lift)));
+      for (const side of [-1, 1]) add("#3d3f44", ribbon(offset(pts, side * RAIL.gauge / 2), 0.12, onGround(RAIL.lift + 0.12)));
       continue;
     }
     const r = ROADS[l.cls] || ROADS.minor;
-    add(r.color, ribbon(pts, r.w, (i) => gh[i] + r.lift));
-    if (r.centre) add("#f1efe9", dashes(pts, 0.16, (i) => gh[i] + r.lift + 0.015));
+    add(r.color, ribbon(pts, r.w, onGround(r.lift)));
+    if (r.centre) add("#f1efe9", dashes(pts, 0.16, onGround(r.lift + 0.015)));
   }
   for (const [color, geos] of byColor) {
     const merged = keep(mergeGeometries(geos.filter(Boolean).map(plain), false));
@@ -84,10 +72,11 @@ export function buildInfrastructure({ lines, water, inside, ground = () => 0 }) 
     const r = d.cls === "rail" || d.cls === "transit" ? RAIL : ROADS[d.cls] || ROADS.minor;
     d.half = r.w / 2;
     const h = (i) => d.h[i];
+    const onDeck = (off) => (x, y, i, t = 0) => (i > 0 && t ? d.h[i - 1] + (d.h[i] - d.h[i - 1]) * t : d.h[i]) + off;
     deckGeos.push(slab(d.pts, r.w, h));
     railGeos.push(wall(offset(d.pts, r.w / 2), h), wall(offset(d.pts, -r.w / 2), h));
-    lineGeos.push(ribbon(d.pts, r.w - 0.4, (i) => d.h[i] + 0.03));
-    if (r.centre) lineGeos.push(dashes(d.pts, 0.16, (i) => d.h[i] + 0.05));
+    lineGeos.push(ribbon(d.pts, r.w - 0.4, onDeck(0.03)));
+    if (r.centre) lineGeos.push(dashes(d.pts, 0.16, onDeck(0.05)));
     // Pillars where the deck is high enough to need them.
     for (let s = Math.ceil(d.from / PILLAR_EVERY) * PILLAR_EVERY + PILLAR_EVERY / 2; s < d.to; s += PILLAR_EVERY) {
       const { p, hh } = d.at(s), g0 = ground(p);
@@ -110,6 +99,23 @@ export function buildInfrastructure({ lines, water, inside, ground = () => 0 }) 
   addMerged(lineGeos.filter(Boolean), new THREE.MeshLambertMaterial({ color: "#5d6067" }));
 
   return { group, decks, pillars, dispose: () => disposables.forEach((d) => d.dispose()) };
+}
+
+// Infrastructure overrides the terrain: its depth is pulled toward the camera by a fraction of the
+// distance (about 1 m at 1 km, a few cm up close), so the ground never shows through a road, rail
+// or water surface, while buildings standing in front still hide it. Works on the logarithmic
+// depth the 3D view uses.
+export const DEPTH_BIAS = 0.00025;
+export function overGround(mat) {
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <logdepthbuf_fragment>",
+      `#include <logdepthbuf_fragment>
+      #if defined( USE_LOGARITHMIC_DEPTH_BUFFER )
+        gl_FragDepth = max(0.0, gl_FragDepth - ${DEPTH_BIAS.toFixed(6)});
+      #endif`);
+  };
+  mat.customProgramCacheKey = () => "overGround";
+  return mat;
 }
 
 // ---------- bridges: deck heights along each bridge line ----------
@@ -257,33 +263,34 @@ function offset(pts, d) {
   const n = normals(pts);
   return pts.map(([x, y], i) => [x + n[i][0] * d, y + n[i][1] * d]);
 }
-// A flat strip along the line, with a round cap at every vertex so joints have no gaps.
-function ribbon(pts, width, yAt) {
+// A strip along the line, with a round cap at every vertex so joints have no gaps. hAt(x, y, i)
+// gives the height of each corner (i: the line vertex it belongs to).
+function ribbon(pts, width, hAt) {
   if (pts.length < 2) return null;
   const pos = [], half = width / 2;
-  const push = (x, y, h) => pos.push(x, h, -y);
+  const push = (x, y, i) => pos.push(x, hAt(x, y, i), -y);
   for (let i = 1; i < pts.length; i++) {
     const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
     const l = Math.hypot(bx - ax, by - ay);
     if (!l) continue;
     const nx = -(by - ay) / l * half, ny = (bx - ax) / l * half;
-    const ha = yAt(i - 1), hb = yAt(i);
-    push(ax + nx, ay + ny, ha); push(ax - nx, ay - ny, ha); push(bx + nx, by + ny, hb);
-    push(bx + nx, by + ny, hb); push(ax - nx, ay - ny, ha); push(bx - nx, by - ny, hb);
+    push(ax + nx, ay + ny, i - 1); push(ax - nx, ay - ny, i - 1); push(bx + nx, by + ny, i);
+    push(bx + nx, by + ny, i); push(ax - nx, ay - ny, i - 1); push(bx - nx, by - ny, i);
   }
   for (let i = 0; i < pts.length; i++) {
-    const [cx, cy] = pts[i], h = yAt(i);
+    const [cx, cy] = pts[i];
     for (let k = 0; k < 8; k++) {
       const a0 = (k / 8) * Math.PI * 2, a1 = ((k + 1) / 8) * Math.PI * 2;
-      push(cx, cy, h);
-      push(cx + Math.cos(a1) * half, cy + Math.sin(a1) * half, h);
-      push(cx + Math.cos(a0) * half, cy + Math.sin(a0) * half, h);
+      push(cx, cy, i);
+      push(cx + Math.cos(a1) * half, cy + Math.sin(a1) * half, i);
+      push(cx + Math.cos(a0) * half, cy + Math.sin(a0) * half, i);
     }
   }
   return upGeometry(pos);
 }
-// Dashed centre line: 3 m dashes, 6 m gaps.
-function dashes(pts, width, yAt) {
+// Dashed centre line: 3 m dashes, 6 m gaps. hAt(x, y, i, t): height at a point t of the way
+// along the segment ending at vertex i.
+function dashes(pts, width, hAt) {
   const pos = [], half = width / 2;
   let carry = 0;
   for (let i = 1; i < pts.length; i++) {
@@ -291,11 +298,10 @@ function dashes(pts, width, yAt) {
     const l = Math.hypot(bx - ax, by - ay);
     if (!l) continue;
     const ux = (bx - ax) / l, uy = (by - ay) / l, nx = -uy * half, ny = ux * half;
-    const ha = yAt(i - 1), hb = yAt(i);
     for (let s = carry; s < l; s += 9) {
       const e = Math.min(l, s + 3);
-      const h0 = ha + (hb - ha) * (s / l), h1 = ha + (hb - ha) * (e / l);
       const x0 = ax + ux * s, y0 = ay + uy * s, x1 = ax + ux * e, y1 = ay + uy * e;
+      const h0 = hAt(x0, y0, i, s / l), h1 = hAt(x1, y1, i, e / l);
       pos.push(x0 + nx, h0, -(y0 + ny), x0 - nx, h0, -(y0 - ny), x1 + nx, h1, -(y1 + ny),
         x1 + nx, h1, -(y1 + ny), x0 - nx, h0, -(y0 - ny), x1 - nx, h1, -(y1 - ny));
       carry = s + 9 - l;

@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
 import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
+import { buildInfrastructure, deckHeightsAt, ROAD_CLASSES } from "./infra3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -60,12 +61,12 @@ export async function open3D({ area, title, style, addresses = [], neighbours = 
   loadToken = token;
 
   try {
-    const { canvas: mapImage, bounds, buildings, roads } = await renderArea(area, style);
+    const { canvas: mapImage, bounds, buildings, roads, water } = await renderArea(area, style);
     if (loadToken !== token || !active) return;               // closed or replaced while loading
     if (seamless) active.dispose(true);                       // keep pointer lock and held keys
     active = { dispose() {} };
     $("v3-title").textContent = title;
-    buildScene({ area, mapImage, bounds, buildings, roads, addresses, neighbours, onChange, onCross });
+    buildScene({ area, mapImage, bounds, buildings, roads, water, addresses, neighbours, onChange, onCross });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false;
     if (resume?.mode === "walk") {
@@ -185,10 +186,11 @@ async function renderArea(area, style) {
     const b = m.getBounds();
     // The building layer is hidden on the floor but its data is still in the loaded tiles.
     const buildings = m.querySourceFeatures("osm", { sourceLayer: "building" });
+    // Roads, railways and bridges (tunnels are underground, so left out), and water.
     const roads = m.querySourceFeatures("osm", { sourceLayer: "transportation" })
-      .filter((f) => ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "path"].includes(f.properties.class)
-        && f.properties.brunnel !== "tunnel");
-    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads };
+      .filter((f) => ROAD_CLASSES.includes(f.properties.class) && f.properties.brunnel !== "tunnel");
+    const water = m.querySourceFeatures("osm", { sourceLayer: "water" });
+    return { canvas: copy, bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], buildings, roads, water };
   } finally {
     m.remove();
     box.remove();
@@ -223,7 +225,7 @@ function shapeFrom(localPolygon) {
   return shape;
 }
 
-function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neighbours, onChange, onCross }) {
+function buildScene({ area, mapImage, bounds, buildings, roads, water, addresses, neighbours, onChange, onCross }) {
   const project = makeProjection(area);
   const areaPolys = polygonsOf(area.geometry);
   const areaLocal = areaPolys.map((p) => p.map((ring) => toLocalRing(ring, project)));
@@ -231,7 +233,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neigh
     polys: polygonsOf(nb.geometry).map((p) => p.map((ring) => toLocalRing(ring, project))) }));
   const canvas = $("v3-canvas");
   // Logarithmic depth keeps the floor, slab and building bases from flickering against each other.
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, stencil: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#dde7ef");
@@ -267,7 +269,11 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neigh
     uv.setXY(i, (pos.getX(i) - tx0) / (tx1 - tx0), (pos.getY(i) - ty0) / (ty1 - ty0));
   }
   floorGeo.rotateX(-Math.PI / 2);
-  scene.add(new THREE.Mesh(floorGeo, keep(new THREE.MeshBasicMaterial({ map: texture }))));
+  // The floor also marks its pixels (stencil 1), so ground-level roads and water draw only on it.
+  const floor = new THREE.Mesh(floorGeo, keep(new THREE.MeshBasicMaterial({ map: texture,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp })));
+  floor.renderOrder = 0;
+  scene.add(floor);
 
   // Slab under the floor, so the area reads as a solid tile. Its top sits clearly below the floor.
   const depth = Math.max(4, size * 0.02);
@@ -337,15 +343,28 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neigh
   controls.maxDistance = size * 3;
   controls.listenToKeyEvents(window);
 
-  // Road centre lines inside the area (local metres), so walking can start on a street.
-  const roadLines = [];
+  // Infrastructure: roads, bridges, railways and water (local metres).
+  const lines = [];
   for (const f of roads) {
-    const g = f.geometry;
-    const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
-    for (const line of lines) if (line.length > 1) roadLines.push(line.map((c) => project(c)));
+    const g = f.geometry, p = f.properties;
+    const parts = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+    for (const line of parts) {
+      if (line.length > 1) lines.push({ pts: line.map((c) => project(c)), cls: p.class, bridge: p.brunnel === "bridge", layer: p.layer });
+    }
   }
+  const waterPolys = water.flatMap((f) => polygonsOf(f.geometry))
+    .map((poly) => poly.map((ring) => ring.slice(0, -1).map((c) => project(c))).filter((r) => r.length >= 3))
+    .filter((poly) => poly.length);
+  const infra = buildInfrastructure({ lines, water: waterPolys, inside: (pt) => insideArea(pt, areaLocal) });
+  scene.add(infra.group);
+  disposables.push(infra);
+  // Bridge pillars are obstacles when walking underneath.
+  for (const [x, y] of infra.pillars) footprints.push([[x - 0.7, y - 0.7], [x + 0.7, y - 0.7], [x + 0.7, y + 0.7], [x - 0.7, y + 0.7], [x - 0.7, y - 0.7]]);
+  // Streets at ground level (not railways or footpaths), so walking can start on one.
+  const roadLines = lines.filter((l) => !l.bridge && !["rail", "transit", "path", "track"].includes(l.cls)).map((l) => l.pts);
+  const decks = infra.decks;
   const minimap = makeMinimap({ mapImage, texBounds: [tx0, ty0, tx1, ty1], areaLocal, nbLocal, footprints });
-  const walk = makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, overviewPos,
+  const walk = makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, overviewPos,
     minimap, onChange, project, onCross });
   active.walk = walk;
   active.project = project;
@@ -395,7 +414,7 @@ function buildScene({ area, mapImage, bounds, buildings, roads, addresses, neigh
 // Phone: left thumb walks (joystick), right thumb looks around.
 // You can't walk through buildings. The area's edge is a wall except where it is shared with a
 // neighbouring area: stepping across there walks you on into that area.
-function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, overviewPos, minimap,
+function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, roadLines, decks, overviewPos, minimap,
   onChange, project, onCross }) {
   // Grid index of building footprints for quick collision checks.
   const CELL = 20, grid = new Map();
@@ -415,7 +434,20 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
     .some((i) => insideRing(p, footprints[i]));
   const free = (p) => insideArea(p, areaLocal) && !inBuilding(p);                 // in this area
   const neighbourAt = (p) => nbLocal.find((n) => insideArea(p, n.polys));
-  const walkable = (p) => !inBuilding(p) && (insideArea(p, areaLocal) || !!neighbourAt(p));
+  // Where you stand: the ground (0) or a bridge deck. From the current height you can step to a
+  // surface at most STEP higher or lower, so you walk up a ramp onto a bridge, stay on it, and can
+  // still walk under it; you can't step off its sides. Returns the new height, or null if blocked.
+  const STEP = 0.7;
+  let h = 0;
+  function surface(p) {
+    if (!insideArea(p, areaLocal) && !neighbourAt(p)) return null;
+    let best = null;
+    for (const c of [0, ...deckHeightsAt(decks, p)]) {
+      if (Math.abs(c - h) <= STEP && (best === null || c > best)) best = c;   // step up onto the highest in reach
+    }
+    if (best === null || (best < 2.5 && inBuilding(p))) return null;
+    return best;
+  }
   function nearestFree(p) {
     if (free(p)) return p;
     for (let r = 0.5; r <= 30; r += 0.5) {
@@ -489,6 +521,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
       camera.fov = 70;
       camera.updateProjectionMatrix();
       w.on = true;
+      h = 0;
       frozen = false;
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();
@@ -544,9 +577,10 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
         const dx = (Math.sin(-yaw) * f + Math.cos(yaw) * s) * speed * dt;
         const dy = (Math.cos(yaw) * f + Math.sin(yaw) * s) * speed * dt;
         // Slide along walls: try both axes, then each one alone.
-        if (walkable([pos[0] + dx, pos[1] + dy])) { pos[0] += dx; pos[1] += dy; }
-        else if (walkable([pos[0] + dx, pos[1]])) pos[0] += dx;
-        else if (walkable([pos[0], pos[1] + dy])) pos[1] += dy;
+        for (const [mx, my] of [[dx, dy], [dx, 0], [0, dy]]) {
+          const s = surface([pos[0] + mx, pos[1] + my]);
+          if (s !== null) { pos[0] += mx; pos[1] += my; h = s; break; }
+        }
         if (insideArea(pos, areaLocal)) { lastInside[0] = pos[0]; lastInside[1] = pos[1]; }
         else {
           const n = neighbourAt(pos);
@@ -573,7 +607,7 @@ function makeWalker({ camera, canvas, controls, areaLocal, nbLocal, footprints, 
   };
 
   function place() {
-    camera.position.set(pos[0], EYE, -pos[1]);
+    camera.position.set(pos[0], EYE + h, -pos[1]);
     camera.rotation.set(pitch, yaw, 0, "YXZ");
   }
   function turn(dx, dy, k) {

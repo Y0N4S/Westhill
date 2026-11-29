@@ -5,7 +5,7 @@
 // Two ways to look around: an overview (drag / turn / zoom) and a first-person walk.
 import * as THREE from "three";
 import { MapControls } from "./lib/three/MapControls.js";
-import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES } from "./infra3d.js";
+import { buildInfrastructure, deckHeightsAt, overGround, ROAD_CLASSES, nightGlow } from "./infra3d.js";
 import { loadTerrain } from "./terrain.js";
 import { buildNature, greenKind, biomeOf } from "./nature3d.js";
 import { regionOf, classifyWay } from "./classify3d.js";
@@ -719,7 +719,7 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
   scene.add(sun);
   let nbPlane = null;      // hidden while travelling: streamed chunks cover the ground round the area
   const [bw, bs, be, bn] = area.properties.bbox;
-  const sky = makeSky({ sun, hemi, night: NIGHT, at: [(bw + be) / 2, (bs + bn) / 2], size, getHour: () => settings.clock,
+  const sky = makeSky({ sun, hemi, night: NIGHT, at: [(bw + be) / 2, (bs + bn) / 2], size, getHour: () => settings.clock, scene, onNight: nightGlow,
     skyTargets: () => [scene.background, scene.fog.color, ...(nbPlane ? [nbPlane.material.color] : [])] });
   sky.refresh();
   active.sky = sky;
@@ -975,6 +975,7 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     nature.update(camera, clock.elapsedTime);        // wind, and which plants are drawn in full
     navTick(clock.elapsedTime);
     sky.update(clock.elapsedTime);
+    sky.follow(camera);
     placeTick(clock.elapsedTime);
     renderer.render(scene, camera);
     if (!shown) { shown = true; canvas.style.visibility = "visible"; }   // first frame of the new area
@@ -985,6 +986,7 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
   active.dispose = (keepInput = false) => {
     cancelAnimationFrame(frame);
     walk.dispose(keepInput);
+    sky.dispose();
     removeEventListener("resize", resize);
     controls.stopListenToKeyEvents?.();
     controls.dispose();

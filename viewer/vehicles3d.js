@@ -4,6 +4,7 @@
 // the bike leans into turns, and the car body rolls in turns and pitches when braking or
 // accelerating.
 import * as THREE from "three";
+import { NIGHT } from "./buildings3d.js";
 
 const Y = new THREE.Vector3(0, 1, 0);
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -75,7 +76,7 @@ function makeBike() {
   rod(fork, 0.017, frameCol).set(v3(0, 0.78, 0.02), v3(0, R, -0.07));
   rod(fork, 0.02, "#2f3337").set(v3(0, 0.95, 0.05), v3(0, 1.06, 0.07));                 // stem
   rod(fork, 0.015, "#2f3337").set(v3(-0.28, 1.06, 0.1), v3(0.28, 1.06, 0.1));            // bar
-  box(fork, 0.07, 0.05, 0.05, "#f3efe2", 0, 0.98, -0.02);                               // lamp
+  const lamp = box(fork, 0.07, 0.05, 0.05, "#f3efe2", 0, 0.98, -0.02);                  // lamp
   // Rider.
   const shirt = ["#d94f3d", "#3f78c4", "#f2b33d", "#4a9d6b", "#7b5aa6", "#e8e4da"][Math.floor(Math.random() * 6)];
   const skin = ["#e2b58f", "#c99a77", "#8d5e3c", "#5e3b26"][Math.floor(Math.random() * 4)];
@@ -92,6 +93,7 @@ function makeBike() {
     };
   }
   // The rider (hidden when you ride in first person: you are the rider).
+  g.lamps = [[lamp, "#fff6dc", 2.4]];
   g.rider = [torso, neck, headM, helmet, ...Object.values(limbs).flatMap((L) => [L.thigh, L.shin, L.upper, L.fore])];
   const hip = v3(0, 1.02, 0.2), shoulder = v3(0, 1.42, -0.12);
   torso.set(hip, shoulder);
@@ -145,10 +147,12 @@ function makeCar() {
   box(body, 1.42, 0.06, 1.62, paint, 0, 1.45, 0.22);           // roof
   box(body, 1.84, 0.22, 0.12, trim, 0, 0.45, -2.16);           // bumpers
   box(body, 1.84, 0.22, 0.12, trim, 0, 0.45, 2.16);
+  const lamps = [];
   for (const x of [-0.65, 0.65]) {
-    box(body, 0.34, 0.12, 0.05, "#f7f2dc", x, 0.75, -2.16);    // headlights
-    box(body, 0.34, 0.1, 0.05, "#c4282c", x, 0.78, 2.16);      // tail lights
+    lamps.push([box(body, 0.34, 0.12, 0.05, "#f7f2dc", x, 0.75, -2.16), "#fff3d6", 2.2]);   // headlights
+    lamps.push([box(body, 0.34, 0.1, 0.05, "#c4282c", x, 0.78, 2.16), "#ff2a1f", 1.4]);     // tail lights
   }
+  g.lamps = lamps;
   const wheels = [];
   for (const [x, z] of [[-0.82, -1.35], [0.82, -1.35], [-0.82, 1.35], [0.82, 1.35]]) {
     const pivot = new THREE.Group();
@@ -220,6 +224,15 @@ export function makeVehicles(scene) {
   bike.visible = car.visible = person.visible = false;
   scene.add(bike, car, person);
   let mode = null;
+  // Headlights at night: one beam each for the car and the bike, always in the scene (switched by
+  // their strength, so the lighting never changes shape and nothing has to be recompiled), and
+  // the lamps themselves glowing.
+  const beams = {
+    drive: { light: new THREE.SpotLight("#fff1d6", 0, 55, 0.5, 0.55, 1.2), from: v3(0, 0.8, -2.3), to: v3(0, 0, -24), power: 70 },
+    bike: { light: new THREE.SpotLight("#fff6e4", 0, 28, 0.42, 0.6, 1.2), from: v3(0, 1.0, -0.7), to: v3(0, 0, -14), power: 22 },
+  };
+  for (const b of Object.values(beams)) scene.add(b.light, b.light.target);
+  const tmp = v3(0, 0, 0);
   return {
     // m: "walk", "bike", "drive" or null. first: seen in first person (the walker and the
     // bike's rider are hidden: you are them; the car stays, seen from the driver's seat).
@@ -228,6 +241,7 @@ export function makeVehicles(scene) {
       person.visible = m === "walk" && !first;
       bike.visible = m === "bike";
       car.visible = m === "drive";
+      if (m !== "bike" && m !== "drive") for (const b of Object.values(beams)) b.light.intensity = 0;
       for (const part of bike.rider) part.visible = !first;
     },
     // Place the one in use: plan position (x east, y north), height, heading and animation state.
@@ -237,8 +251,20 @@ export function makeVehicles(scene) {
       v.position.set(x, h, -y);
       v.rotation.set(0, yaw, 0);
       v.animate(anim);
+      const n = NIGHT.value;
+      for (const [m, b] of Object.entries(beams)) {
+        const on = m === mode && n > 0.05;
+        b.light.intensity = on ? b.power * n : 0;
+        if (!on) continue;
+        v.updateMatrixWorld();
+        b.light.position.copy(v.localToWorld(tmp.copy(b.from)));
+        b.light.target.position.copy(v.localToWorld(tmp.copy(b.to)));
+        b.light.target.updateMatrixWorld();
+      }
+      for (const [lamp, color, k] of v.lamps || []) lamp.material.emissive.set(color).multiplyScalar(n * k);
     },
     dispose() {
+      for (const b of Object.values(beams)) { scene.remove(b.light, b.light.target); b.light.dispose(); }
       for (const v of [bike, car, person]) {
         scene.remove(v);
         v.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });

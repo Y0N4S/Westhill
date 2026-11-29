@@ -12,6 +12,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "./lib/three/BufferGeometryUtils.js";
 import { classifyWay } from "./classify3d.js";
 import { Builder, V, box, beam } from "./mesh3d.js";
+import { NIGHT } from "./buildings3d.js";
 
 // Small lifts that keep bigger roads on top where they meet (m).
 const LIFT = { motorway: 0.1, trunk: 0.09, primary: 0.08, secondary: 0.07, tertiary: 0.06, minor: 0.05, service: 0.045,
@@ -416,15 +417,63 @@ function pier(kit, p, ux, uy, g0, top, width, w) {
 // posts on residential and pedestrian streets.
 function addLights(group, keep, lights) {
   const models = { cobra: lightModel(9, 2.2, false), mast: lightModel(13, 3, false), post: lightModel(4.5, 0, true) };
+  const reach = { cobra: [2.45, 10], mast: [3.25, 15], post: [0, 6] };      // arm to the lamp, radius of its pool
+  const pools = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
   for (const [style, geo] of Object.entries(models)) {
     const list = lights.filter((l) => l.style === style).slice(0, 4000);
     keep(geo);
     if (!list.length) continue;
-    const mesh = new THREE.InstancedMesh(geo, keep(new THREE.MeshLambertMaterial({ vertexColors: true })), list.length);
+    const mesh = new THREE.InstancedMesh(geo, keep(lampMaterial()), list.length);
     list.forEach((l, i) => mesh.setMatrixAt(i, m.compose(new THREE.Vector3(l.x, l.h, -l.y), q.setFromAxisAngle(up, l.angle), one)));
     group.add(mesh);
+    const [arm, r] = reach[style];
+    for (const l of list) pools.push({ x: l.x + Math.cos(l.angle) * arm, y: l.y + Math.sin(l.angle) * arm, h: l.h, r });
   }
+  // The pools of light they cast on the ground at night (one flat glow each, added to what's there).
+  if (pools.length) {
+    const geo = keep(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2));
+    const mesh = new THREE.InstancedMesh(geo, poolMaterial(), pools.length);
+    const s = new THREE.Vector3();
+    pools.forEach((p, i) => mesh.setMatrixAt(i, m.compose(new THREE.Vector3(p.x, p.h + 0.12, -p.y), q.identity(), s.set(p.r, 1, p.r))));
+    mesh.renderOrder = 3;
+    mesh.frustumCulled = false;
+    group.add(mesh);
+  }
+}
+// Street lights: the lamps (their pale parts) glow as it gets dark.
+function lampMaterial() {
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = NIGHT;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uNight;")
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+        float lamp = step(0.8, vColor.r) * step(0.7, vColor.g) * step(0.45, vColor.b);
+        totalEmissiveRadiance += vec3(1.0, 0.86, 0.6) * lamp * uNight * 1.6;`);
+  };
+  mat.customProgramCacheKey = () => "street-lamp-v1";
+  return mat;
+}
+// One material for every pool of light (never disposed with an area, so it isn't rebuilt for
+// each chunk); hidden by day. nightGlow(n) sets it from the sky.
+let pools = null;
+function poolMaterial() {
+  if (pools) return pools;
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d"), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)"); grad.addColorStop(0.45, "rgba(255,255,255,0.45)"); grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  pools = new THREE.MeshBasicMaterial({ map: tex, color: "#ffc977", transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+    depthWrite: false, fog: false, visible: false });
+  return pools;
+}
+export function nightGlow(n) {
+  const mat = poolMaterial();
+  mat.opacity = Math.min(1, n) * 0.38;
+  mat.visible = n > 0.02;
 }
 // One street light at the origin, its arm reaching along +x.
 function lightModel(H, arm, lantern) {

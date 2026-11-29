@@ -77,7 +77,9 @@ All shapes come from OpenStreetMap (the world levels via Overture Maps) and are 
 now, worked out from the date, the time and the area's position, so walls facing it are lit and the light changes
 through the day: warm golden hour, a pink sunset, blue dusk, then night under moonlight with the sky dark and some
 windows and the shopfronts lit (more in offices than in homes; by the buildings' shader, so streamed areas light up
-too). **Time of day** in the settings fixes an hour of the place's own solar time instead (noon is when the sun is
+too). After dark the street lights come on, their lamps glowing and casting pools of warm light on the pavement
+and road; the car's headlights and the bike's lamp light the way ahead (tail lights glow red); and the sky fills
+with stars, with the moon where the moonlight comes from. **Time of day** in the settings fixes an hour of the place's own solar time instead (noon is when the sun is
 highest); slide it right down for **live** again.
 
 ## Search

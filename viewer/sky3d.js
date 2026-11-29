@@ -63,8 +63,11 @@ export function lightAt(altDeg) {
 // colours to keep at the sky's colour (background, fog, the unlit ground round the area);
 // night: a { value } uniform shared with the buildings' shader; at: [lon, lat]; size: the scene's
 // size (how far away to put the sun). getHour: the "Time of day" setting (negative: live).
-export function makeSky({ sun, hemi, skyTargets, night, at, size, getHour }) {
+// scene: where the stars and moon go; onNight(n): told how dark it is, for other night lights.
+export function makeSky({ sun, hemi, skyTargets, night, at, size, getHour, scene, onNight = () => {} }) {
   let last = -1;
+  const dome = nightDome();
+  scene.add(dome.group);
   const update = (time, force = false) => {
     if (!force && time - last < 5) return;     // the sun moves slowly: every few seconds is plenty
     last = time;
@@ -78,6 +81,64 @@ export function makeSky({ sun, hemi, skyTargets, night, at, size, getHour }) {
     hemi.color.copy(L.top); hemi.groundColor.copy(L.bottom); hemi.intensity = L.hemi;
     for (const c of skyTargets()) c.copy(L.sky);
     night.value = L.night;
+    dome.set(L.night, lit);
+    onNight(L.night);
   };
-  return { update, refresh: () => update(0, true) };
+  return {
+    update, refresh: () => update(0, true),
+    // Every frame: the stars and moon stay round the camera (they're infinitely far away).
+    follow: (camera) => dome.follow(camera),
+    dispose: () => { scene.remove(dome.group); dome.dispose(); },
+  };
+}
+
+// Stars and the moon: a dome of points and a glowing disc, kept round the camera, faded in as it
+// gets dark. The moon is where the moonlight comes from.
+function nightDome() {
+  const group = new THREE.Group();
+  group.renderOrder = -1;
+  const N = 1800, pos = new Float32Array(N * 3);
+  let s = 12345;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < N; i++) {
+    const y = 0.04 + rnd() * 0.96, a = rnd() * Math.PI * 2, r = Math.sqrt(1 - y * y);
+    pos.set([Math.cos(a) * r, y, Math.sin(a) * r], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const starMat = new THREE.PointsMaterial({ color: "#eef2ff", size: 1.6, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false });
+  const stars = new THREE.Points(geo, starMat);
+  stars.frustumCulled = false;
+  // The moon: a soft disc on a canvas.
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d"), grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, "rgba(250,248,235,1)"); grad.addColorStop(0.32, "rgba(240,238,225,1)");
+  grad.addColorStop(0.36, "rgba(200,210,240,0.35)"); grad.addColorStop(1, "rgba(160,180,230,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+  const moonTex = new THREE.CanvasTexture(c);
+  moonTex.colorSpace = THREE.SRGBColorSpace;
+  const moonMat = new THREE.SpriteMaterial({ map: moonTex, transparent: true, fog: false, depthWrite: false });
+  const moon = new THREE.Sprite(moonMat);
+  group.add(stars, moon);
+  let dir = new THREE.Vector3(0, 1, 0);
+  return {
+    group,
+    set(n, lit) {
+      const show = Math.max(0, Math.min(1, (n - 0.45) / 0.55));
+      group.visible = show > 0;
+      starMat.opacity = show * 0.9;
+      moonMat.opacity = show;
+      dir = new THREE.Vector3(Math.sin(lit.az) * Math.cos(lit.alt), Math.sin(lit.alt), -Math.cos(lit.az) * Math.cos(lit.alt));
+    },
+    follow(camera) {
+      if (!group.visible) return;
+      const R = camera.far * 0.6;
+      group.position.copy(camera.position);
+      stars.scale.setScalar(R);
+      moon.position.copy(dir).multiplyScalar(R * 0.95);
+      moon.scale.setScalar(R * 0.09);
+    },
+    dispose() { geo.dispose(); starMat.dispose(); moonTex.dispose(); moonMat.dispose(); },
+  };
 }

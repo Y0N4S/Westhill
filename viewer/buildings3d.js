@@ -306,7 +306,8 @@ export function buildingMaterial() {
             detailed = mix(wall, mix(dark, lit, 0.25 + 0.35 * cellHash(vec2(floor(along / 3.2), 3.0))), glassOn);
             detailed = mix(detailed, signCol, sign);
             cover = 0.6;
-            glow = glassOn * 0.9;
+            float bayN = floor(along / 3.2);      // some shops are closed for the night, the rest lit unevenly
+            glow = glassOn * step(cellHash(vec2(bayN, 17.0)), 0.55) * (0.3 + 0.35 * cellHash(vec2(bayN, 23.0)));
             grid = fwidth(along / 3.2);
           } else {
             float fy = fract(rel / vFloor), fx = fract(along / bay);
@@ -350,12 +351,12 @@ export function buildingMaterial() {
           float far = clamp(grid * 2.0 - 0.5, 0.0, 1.0);
           diffuseColor.rgb = mix(detailed, average, far);
           if (uNight > 0.0) {
-            float g = mix(glow, cover * (rel < 0.0 ? 0.55 : 0.36), far) * uNight;
+            float g = mix(glow, cover * (rel < 0.0 ? 0.18 : 0.2), far) * uNight;
             vec3 warm = mix(vec3(1.0, 0.78, 0.45), vec3(0.95, 0.9, 0.78), seed);
             totalEmissiveRadiance += warm * g;
           }
         }`);
   };
-  mat.customProgramCacheKey = () => "buildings-v7";
+  mat.customProgramCacheKey = () => "buildings-v9";
   return mat;
 }

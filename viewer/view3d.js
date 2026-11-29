@@ -24,7 +24,7 @@ const WALK = 1.6, RUN = 6;         // metres per second
 // push of the thumb stick), how far to keep from walls (m) and field of view. Driving keeps to
 // drivable roads and steers like a car.
 const TRAVEL = {
-  walk:  { label: "walking", stop: "Stop walking", eye: EYE, speed: WALK, fast: RUN, body: 0.45, fov: 70 },
+  walk:  { label: "walking", stop: "Stop walking", eye: EYE, speed: WALK, fast: RUN, body: 0.45, fov: 70, dist: 3.6, height: 1.5 },
   // Bike and car are seen from behind (third person). wheelbase (m), steer (most front-wheel angle,
   // radians, at a standstill), power and brake (m/s²), reverse (top speed backwards), drag (air),
   // roll (rolling resistance, m/s²), camera distance and height behind.
@@ -55,11 +55,16 @@ const SETTINGS = [
 const settings = Object.fromEntries(SETTINGS.map((d) => [d.key, d.def]));
 try { Object.assign(settings, JSON.parse(localStorage.getItem("v3-settings") || "{}")); } catch { /* defaults */ }
 const saveSettings = () => { try { localStorage.setItem("v3-settings", JSON.stringify(settings)); } catch { /* private mode */ } };
+// First or third person, per way of travel (the eye button, or V), kept in this browser.
+const views = { walk: "first", bike: "third", drive: "third" };
+try { Object.assign(views, JSON.parse(localStorage.getItem("v3-views") || "{}")); } catch { /* defaults */ }
+const saveViews = () => { try { localStorage.setItem("v3-views", JSON.stringify(views)); } catch { /* private mode */ } };
+
 // A way of travel with the speed, steering and camera settings applied.
 function tuned(mode) {
   const T = TRAVEL[mode], k = settings[mode] ?? 1;
   return { ...T, speed: T.speed * k, fast: T.fast * k, power: (T.power ?? 0) * Math.sqrt(k), steer: (T.steer ?? 0) * settings.steer,
-    dist: (T.dist ?? 0) * settings.camDist, fov: mode === "walk" ? settings.fov : T.fov };
+    dist: (T.dist ?? 0) * settings.camDist, fov: views[mode] === "first" ? (mode === "walk" ? settings.fov : 75) : 60 };
 }
 
 let active = null;     // { dispose, walk, ... } while the 3D view is open
@@ -1332,6 +1337,19 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
     yaw: () => yaw,
     travel: () => travel,
     speed: () => speedNow,
+    view: () => views[travel],
+    // Switch between first and third person for the way you're travelling (kept per way).
+    toggleView() {
+      if (!w.on) return;
+      views[travel] = views[travel] === "first" ? "third" : "first";
+      saveViews();
+      vehicles.show(travel, views[travel] === "first");
+      lookYaw = 0; pitch = 0; orbitYaw = 0; orbitPitch = 0; camDist = null; snapCam = true;
+      camera.fov = tuned(travel).fov;
+      camera.updateProjectionMatrix();
+      markView();
+      place();
+    },
     settling: () => settling,
     // The map under you has just loaded: move off any wall onto open ground (the car onto a road).
     resettle() {
@@ -1392,7 +1410,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
       controls.enabled = false;
       camera.fov = tuned(mode).fov;
       camera.updateProjectionMatrix();
-      vehicles.show(mode === "walk" ? null : mode);
+      vehicles.show(mode, views[mode] === "first");
       steerNow = leanNow = pitchNow = accelNow = 0; orbitYaw = orbitPitch = 0; camDist = null; snapCam = true;
       w.on = true;
       h = ground(pos);
@@ -1400,6 +1418,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
       lastInside[0] = pos[0]; lastInside[1] = pos[1];
       place();
       $("v3-walk-label").textContent = TRAVEL[mode].stop;
+      markView();
       document.querySelectorAll("#v3-modes button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
       if (settings.minimap) minimap.show(); else minimap.hide();
       if (!at?.seamless) {
@@ -1407,9 +1426,9 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
         const verb = mode === "drive" ? "drive" : "pedal";
         hint(mode === "walk"
           ? (touch ? "Left thumb to walk · right thumb to look around"
-            : "Click to look with the mouse · WASD or arrows to walk · Shift to run · Esc to stop")
+            : "Click to look with the mouse · WASD or arrows to walk · Shift to run · V for first / third person · Esc to stop")
           : touch ? `Left thumb: up to ${verb}, down to brake, sideways to steer · right thumb to look round`
-            : `W or ↑ to ${verb} · S or ↓ to brake${mode === "drive" ? " and reverse" : ""} · A D or ← → to steer · Shift for speed · Space to stop hard · mouse to look round, scroll to zoom · Esc to stop`, 9000);
+            : `W or ↑ to ${verb} · S or ↓ to brake${mode === "drive" ? " and reverse" : ""} · A D or ← → to steer · Shift for speed · Space to stop hard · mouse to look round, scroll to zoom · V for first / third person · Esc to stop`, 9000);
       }
       onChange();
       return true;
@@ -1422,7 +1441,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
       pos[0] = p[0]; pos[1] = p[1];
       yaw = at.yaw || 0; pitch = at.pitch || 0;
       if (TRAVEL[at.travel] && at.travel !== travel) {
-        travel = at.travel; BODY = TRAVEL[travel].body; vehicles.show(travel === "walk" ? null : travel); snapCam = true;
+        travel = at.travel; BODY = TRAVEL[travel].body; vehicles.show(travel, views[travel] === "first"); snapCam = true;
         camera.fov = tuned(travel).fov; camera.updateProjectionMatrix();
       }
       h = Number.isFinite(at.h) ? at.h : ground(pos);   // on a bridge deck too
@@ -1445,6 +1464,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
       camera.fov = 50;
       camera.updateProjectionMatrix();
       vehicles.show(null);
+      $("v3-view").hidden = true;
       document.querySelectorAll("#v3-modes button").forEach((b) => b.classList.remove("on"));
       camera.position.copy(overviewPos);
       controls.target.set(0, 0, 0);
@@ -1485,7 +1505,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
         // Slide along walls: try both axes, then each one alone.
         for (const [mx, my] of [[dx, dy], [dx, 0], [0, dy]]) {
           const s = surface([pos[0] + mx, pos[1] + my]);
-          if (s !== null) { pos[0] += mx; pos[1] += my; h = s; break; }
+          if (s !== null) { pos[0] += mx; pos[1] += my; h = s; distRun += Math.hypot(mx, my); break; }
         }
         moved = true;
       }
@@ -1598,20 +1618,41 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
   // ---- the camera: first person when walking; behind the bike or car otherwise ----
   const camTarget = new THREE.Vector3(), camWant = new THREE.Vector3();
   const insideFootprint = (p) => [...world.ringsNear(p)].some((ring) => insideRing(p, ring));
+  // The view button: which view you're in, shown only while travelling.
+  function markView() {
+    const b = $("v3-view");
+    if (!b) return;
+    b.hidden = !w.on;
+    const first = views[travel] === "first";
+    b.querySelector("span").textContent = first ? "1st" : "3rd";
+    b.title = first ? "First person: switch to third person (V)" : "Third person: switch to first person (V)";
+    b.setAttribute("aria-label", b.title);
+  }
   function place() {
-    if (travel === "walk") {
-      camera.position.set(pos[0], TRAVEL[travel].eye + h, -pos[1]);
-      camera.rotation.set(pitch, yaw + lookYaw, 0, "YXZ");
+    const T = tuned(travel), dt = Math.min(lastDt, 0.1), first = views[travel] === "first";
+    // Wheels and feet on the surface you see: roads and paths are drawn a little above the bare
+    // ground; on a bridge deck, h already is the deck.
+    const onDeck = h - ground(pos) > 0.5;
+    const surfaceH = h + (onDeck ? 0.02 : travel === "walk" ? 0.12 : 0.22);
+    vehicles.update({ x: pos[0], y: pos[1], h: surfaceH, yaw, dist: distRun, steer: steerNow, lean: leanNow, roll: leanNow, pitch: pitchNow });
+    if (first) {
+      if (travel === "walk") camera.position.set(pos[0], T.eye + h, -pos[1]);
+      else {
+        // From the saddle, or the driver's seat (on the left, a little forward of the middle).
+        const fx = -Math.sin(yaw), fy = Math.cos(yaw), rx = Math.cos(yaw), ry = Math.sin(yaw);
+        // On the bike, over the saddle, so the bars and front wheel are in view below.
+        const ahead = travel === "drive" ? 0.1 : -0.42, side = travel === "drive" ? -0.38 : 0;
+        camera.position.set(pos[0] + fx * ahead + rx * side, surfaceH + (travel === "drive" ? 1.18 : 1.5), -(pos[1] + fy * ahead + ry * side));
+      }
+      camera.rotation.set(pitch, yaw + lookYaw, travel === "bike" ? -leanNow * 0.6 : 0, "YXZ");
+      // Looking round eases back to straight ahead once you're moving.
+      if (travel !== "walk" && Math.abs(speedNow) > 1) lookYaw *= Math.max(0, 1 - 1.5 * dt);
       return;
     }
-    const T = tuned(travel), dt = Math.min(lastDt, 0.1);
-    // Wheels on the surface you see: roads and paths are drawn a little above the bare ground;
-    // on a bridge deck, h already is the deck.
-    const onDeck = h - ground(pos) > 0.5;
-    vehicles.update({ x: pos[0], y: pos[1], h: h + (onDeck ? 0.02 : 0.22), yaw, dist: distRun, steer: steerNow, lean: leanNow, roll: leanNow, pitch: pitchNow });
     // The orbit swings back behind when moving and left alone for a moment.
     orbitIdle += dt;
-    if (Math.abs(speedNow) > 0.8 && orbitIdle > 1.2) {
+    const moving = travel === "walk" ? keys.size > 0 || stick.id !== null : Math.abs(speedNow) > 0.8;
+    if (moving && orbitIdle > 1.2) {
       orbitYaw *= Math.max(0, 1 - 2 * dt);
       orbitPitch *= Math.max(0, 1 - 2 * dt);
     }
@@ -1619,6 +1660,10 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
     const elev = Math.max(-0.15, Math.min(1.2, 0.18 + orbitPitch));
     const dist = camDist ?? T.dist;
     camTarget.set(pos[0], h + T.height * 0.6, -pos[1]);
+    // Walking: over the right shoulder, so the walker doesn't hide the way ahead.
+    const shoulder = travel === "walk" ? 0.55 : 0;
+    const sx = Math.cos(yaw) * shoulder, sy = Math.sin(yaw) * shoulder;
+    camTarget.x += sx; camTarget.z -= sy;
     // Behind = the opposite of the heading (forward is -sin(yaw), cos(yaw) in plan).
     const bx = Math.sin(behind), by = -Math.cos(behind);
     // Pull in where a building stands between the vehicle and the camera.
@@ -1627,7 +1672,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
       const t = dist * k / 8, p = [pos[0] + bx * t * Math.cos(elev), pos[1] + by * t * Math.cos(elev)];
       if (insideFootprint(p)) { d = Math.max(1.2, dist * (k - 1) / 8); break; }
     }
-    camWant.set(pos[0] + bx * d * Math.cos(elev), h + T.height + d * Math.sin(elev), -(pos[1] + by * d * Math.cos(elev)));
+    camWant.set(pos[0] + sx + bx * d * Math.cos(elev), h + T.height + d * Math.sin(elev), -(pos[1] + sy + by * d * Math.cos(elev)));
     const g = ground([camWant.x, -camWant.z]);
     if (camWant.y < g + 0.6) camWant.y = g + 0.6;                       // never under the ground
     if (snapCam) { camera.position.copy(camWant); snapCam = false; }
@@ -1637,7 +1682,18 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
   function turn(dx, dy, k, touch = false) {
     k *= touch ? settings.touchLook : settings.look;
     if (settings.invertY) dy = -dy;
-    if (travel !== "walk") {                                              // orbit round the bike or car
+    const first = views[travel] === "first";
+    if (first && travel !== "walk") {                                     // look round from the saddle or seat
+      lookYaw = Math.max(-2.6, Math.min(2.6, lookYaw - dx * k));
+      pitch = Math.max(-1.2, Math.min(1.2, pitch - dy * k));
+      return;
+    }
+    if (!first && travel === "walk") {                                    // turn the walker; tilt the camera
+      yaw -= dx * k;
+      orbitPitch = Math.max(-0.3, Math.min(1.0, orbitPitch + dy * k));
+      return;
+    }
+    if (!first) {                                                         // orbit round the bike or car
       orbitYaw -= dx * k;
       orbitPitch = Math.max(-0.3, Math.min(1.0, orbitPitch + dy * k));
       orbitIdle = 0;
@@ -1648,7 +1704,7 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
   }
   // Scroll to bring the camera closer or further (bike and car).
   const onWheel = (e) => {
-    if (!w.on || travel === "walk") return;
+    if (!w.on || views[travel] === "first") return;
     const T = tuned(travel);
     camDist = Math.max(2.5, Math.min(40, (camDist ?? T.dist) * (e.deltaY > 0 ? 1.12 : 0.89)));
     e.preventDefault();
@@ -1656,7 +1712,12 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
   canvas.addEventListener("wheel", onWheel, { passive: false });
 
   const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable;
-  const onKeyDown = (e) => { if (w.on && !typing(e)) { keys.add(e.code); if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault(); } };
+  const onKeyDown = (e) => {
+    if (!w.on || typing(e)) return;
+    if (e.code === "KeyV" && !e.repeat) { w.toggleView(); return; }       // first / third person
+    keys.add(e.code);
+    if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
+  };
   const onKeyUp = (e) => keys.delete(e.code);
   const onLockedMove = (e) => { if (w.on && document.pointerLockElement === canvas) turn(e.movementX, e.movementY, 0.0022); };
 
@@ -1864,6 +1925,7 @@ setupNav();
 // Drag one onto the scene to start there; click one to start from the area's centre (or, while
 // it's in use, to stop).
 function setupTravelIcons() {
+  $("v3-view").onclick = () => active?.walk?.toggleView();
   for (const btn of document.querySelectorAll("#v3-modes button[data-mode]")) {
     btn.addEventListener("pointerdown", (e) => {
       e.preventDefault();

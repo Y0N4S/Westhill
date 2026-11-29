@@ -267,6 +267,10 @@
   #v3-modes button.on { background: var(--accent); color: #fff; }
   #v3-modes svg, .v3-ghost svg { width: 30px; height: 30px; }
   #v3-modes .gear { cursor: pointer; margin-top: 6px; }
+  #v3-modes .viewbtn { cursor: pointer; margin-top: 6px; display: flex; flex-direction: column; gap: 0; }
+  #v3-modes .viewbtn[hidden] { display: none; }
+  #v3-modes .viewbtn svg { width: 22px; height: 22px; }
+  #v3-modes .viewbtn span { font-size: 11px; font-weight: 700; line-height: 1; }
   #v3-modes .gear svg { width: 24px; height: 24px; }
   #v3-settings {
     position: absolute; right: 200px; top: 50%; transform: translateY(-50%); width: min(330px, calc(100vw - 230px));
@@ -326,6 +330,14 @@
     #topright { right: 52px; }
     #account, #people, #search-open { padding: 6px 9px; }
   }
+  /* Small phones: smaller icons and minimap, so the five buttons fit under it. */
+  @media (max-width: 600px) and (max-height: 700px) and (min-height: 501px) {
+    #v3-modes button { width: 40px; height: 40px; }
+    #v3-modes { gap: 6px; }
+    #v3-modes svg { width: 24px; height: 24px; }
+    #v3-modes .viewbtn svg { width: 18px; height: 18px; }
+    #v3-mini { width: 110px; height: 110px; }
+  }
   /* Shorter windows: the icons sit at the bottom right, under the minimap, not in the middle. */
   @media (max-height: 760px) and (min-height: 501px) and (min-width: 601px) {
     #v3-modes { top: auto; bottom: 80px; transform: none; }
@@ -346,7 +358,7 @@
     #v3-mini { top: 10px; width: 104px; height: 104px; }
     #v3-modes { top: auto; bottom: 10px; transform: none; flex-direction: row; gap: 6px; }
     #v3-modes button { width: 42px; height: 42px; }
-    #v3-modes .gear { margin-top: 0; margin-left: 4px; }
+    #v3-modes .gear, #v3-modes .viewbtn { margin-top: 0; margin-left: 4px; }
     #v3-modes svg { width: 24px; height: 24px; }
     #v3-settings { top: 60px; bottom: 62px; transform: none; max-height: none; right: 14px; }
     #v3-walk, #btn3d { bottom: 10px; padding: 8px 14px; font-size: 13px; }
@@ -412,6 +424,10 @@
     </button>
     <button type="button" data-mode="drive" title="Drive: drag me onto a street" aria-label="Drive (drag onto a street)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16v-3.5L5.5 8h11L20 12l1 1v3z"/><path d="M6.5 8 8 12h8.5l-1.5-4"/><circle cx="7" cy="16.5" r="2"/><circle cx="17" cy="16.5" r="2"/></svg>
+    </button>
+    <button type="button" id="v3-view" class="viewbtn" hidden title="Switch between first and third person (V)" aria-label="Switch between first and third person (V)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      <span>1st</span>
     </button>
     <button type="button" id="v3-settings-open" class="gear" title="Controls: sensitivity, speeds, camera" aria-label="Control settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>

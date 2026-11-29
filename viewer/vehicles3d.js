@@ -91,6 +91,8 @@ function makeBike() {
       crank: rod(lean, 0.012, "#7d8186"), pedal: box(lean, 0.09, 0.02, 0.05, "#2f3337", 0, 0, 0),
     };
   }
+  // The rider (hidden when you ride in first person: you are the rider).
+  g.rider = [torso, neck, headM, helmet, ...Object.values(limbs).flatMap((L) => [L.thigh, L.shin, L.upper, L.fore])];
   const hip = v3(0, 1.02, 0.2), shoulder = v3(0, 1.42, -0.12);
   torso.set(hip, shoulder);
   neck.set(shoulder, v3(0, 1.52, -0.17));
@@ -171,23 +173,73 @@ function makeCar() {
   return g;
 }
 
+// ---------- someone walking (third person) ----------
+// Legs and arms swing with the distance walked (one stride about 1.5 m), the body bobs a little.
+function makePerson() {
+  const g = new THREE.Group();
+  const shirt = ["#3f78c4", "#d94f3d", "#4a9d6b", "#f2b33d", "#7b5aa6", "#2f3337"][Math.floor(Math.random() * 6)];
+  const trousers = ["#2c3440", "#4b4d52", "#6b5a43", "#1f2a44"][Math.floor(Math.random() * 4)];
+  const skin = ["#e2b58f", "#c99a77", "#8d5e3c", "#5e3b26"][Math.floor(Math.random() * 4)];
+  const torso = rod(g, 0.16, shirt, 8), neck = rod(g, 0.05, skin);
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.12, 1), new THREE.MeshLambertMaterial({ color: skin }));
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshLambertMaterial({ color: "#2b211b" }));
+  g.add(head, hair);
+  const limbs = {};
+  for (const side of [-1, 1]) {
+    limbs[side] = { thigh: rod(g, 0.07, trousers), shin: rod(g, 0.055, trousers), foot: box(g, 0.09, 0.06, 0.22, "#1b1c1e", 0, 0, 0),
+      upper: rod(g, 0.045, shirt), fore: rod(g, 0.04, skin) };
+  }
+  g.animate = ({ dist }) => {
+    const phase = dist / 1.5 * Math.PI * 2, bob = Math.abs(Math.sin(phase)) * 0.03;
+    const hipY = 0.95 + bob, shoulderY = 1.45 + bob;
+    torso.set(v3(0, hipY, 0), v3(0, shoulderY, -0.02));
+    neck.set(v3(0, shoulderY, -0.02), v3(0, shoulderY + 0.1, -0.03));
+    head.position.set(0, shoulderY + 0.22, -0.03);
+    hair.position.set(0, shoulderY + 0.25, -0.01);
+    for (const side of [-1, 1]) {
+      const L = limbs[side], swing = Math.sin(phase + (side > 0 ? 0 : Math.PI)) * 0.45;
+      const hip = v3(side * 0.1, hipY, 0);
+      const foot = v3(side * 0.11, 0.06 + Math.max(0, -Math.cos(phase + (side > 0 ? 0 : Math.PI))) * 0.08, -Math.sin(swing) * 0.85 * 0.6);
+      const knee = joint(hip, foot, 0.46, 0.46, v3(0, 0, -1));
+      L.thigh.set(hip, knee);
+      L.shin.set(knee, foot);
+      L.foot.position.set(foot.x, foot.y - 0.03, foot.z - 0.05);
+      const sh = v3(side * 0.2, shoulderY - 0.04, -0.02);
+      const hand = v3(side * 0.24, shoulderY - 0.62, Math.sin(-swing) * 0.3);
+      const elbow = joint(sh, hand, 0.3, 0.3, v3(0, 0, 1));
+      L.upper.set(sh, elbow);
+      L.fore.set(elbow, hand);
+    }
+  };
+  g.animate({ dist: 0 });
+  return g;
+}
+
 export function makeVehicles(scene) {
-  const bike = makeBike(), car = makeCar();
-  bike.visible = car.visible = false;
-  scene.add(bike, car);
+  const bike = makeBike(), car = makeCar(), person = makePerson();
+  bike.visible = car.visible = person.visible = false;
+  scene.add(bike, car, person);
   let mode = null;
   return {
-    show(m) { mode = m; bike.visible = m === "bike"; car.visible = m === "drive"; },
+    // m: "walk", "bike", "drive" or null. first: seen in first person (the walker and the
+    // bike's rider are hidden: you are them; the car stays, seen from the driver's seat).
+    show(m, first = false) {
+      mode = m;
+      person.visible = m === "walk" && !first;
+      bike.visible = m === "bike";
+      car.visible = m === "drive";
+      for (const part of bike.rider) part.visible = !first;
+    },
     // Place the one in use: plan position (x east, y north), height, heading and animation state.
     update({ x, y, h, yaw, ...anim }) {
-      const v = mode === "bike" ? bike : mode === "drive" ? car : null;
+      const v = mode === "bike" ? bike : mode === "drive" ? car : mode === "walk" ? person : null;
       if (!v) return;
       v.position.set(x, h, -y);
       v.rotation.set(0, yaw, 0);
       v.animate(anim);
     },
     dispose() {
-      for (const v of [bike, car]) {
+      for (const v of [bike, car, person]) {
         scene.remove(v);
         v.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
       }

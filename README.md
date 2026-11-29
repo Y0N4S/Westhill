@@ -43,6 +43,13 @@ phone) to look round the vehicle, scroll to bring the camera closer or further; 
 off, and pulls in where a building stands in the way. On a phone the left thumb is throttle and steering. Bikes and
 cars carry on beyond the area like walking (the map streams round you).
 
+**First or third person**: once walking, cycling or driving, the eye button under the icons (or **V**) switches the
+view, kept separately for each way of travel (walking starts in first person, bike and car in third). Walking in
+third person shows a figure that strides and swings its arms, seen over its shoulder; cycling in first person is the
+view from the saddle with the bars and front wheel below; driving in first person is the driver's seat, looking out
+over the bonnet. In first person on a bike or in a car the mouse (or right thumb) looks round, easing back ahead
+as you move; in third person it orbits the bike or car, or turns the walker.
+
 The **gear** under the three icons opens the control settings, which apply at once and are kept in the browser: mouse
 and touch look sensitivity, inverted up/down look, walking speed, cycling and driving top speeds (shown in km/h),
 steering sensitivity, collision bounce (from stopping dead to bouncy), camera distance and how tightly it follows (bike and car), field of view when walking, and the

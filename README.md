@@ -104,6 +104,10 @@ like somewhere a person would actually live or work:
   writes addresses: number before or after the street, postcode before or after the city, province or state codes
   ("Toronto, ON M6E 4T5", "75017 Paris", "Alter Wiesenweg 14, 13629 Berlin").
 
+**Your day starts there:** opening the app (without a link to a place) puts you straight into 3D, walking out of
+the door: at work in working hours (Monday to Friday, 9:00 to 17:00, your device's time), at home otherwise (or at
+whichever one is set), with a greeting. A link to a place still opens that place.
+
 **Pick another** draws again, **Show** flies there and **Clear** forgets it. Places are saved in your browser, and
 in your account when signed in. In 3D, **Where to?** shows Home and Work as soon as you click into it, so you can
 navigate to either.

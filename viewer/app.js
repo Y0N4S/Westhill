@@ -6,6 +6,7 @@ import { requireUser, logOut, saveActivity, setExtraState, saveMyPlaces } from "
 // address continues where they left off.
 const user = await requireUser();
 window.__user = user;   // My places in 3D read the account's home and work
+const openedPlain = !location.hash;   // no link to a place: the day starts at home or work (My places)
 // Places saved by older versions: before the map covered the world there was no country (they
 // are all in Canada, version 1); before districts there was no district step (version 2).
 function savedPath(p) {
@@ -233,9 +234,27 @@ map.on("load", async () => {
       await new Promise((r) => setTimeout(r, 15000));
     }
   }
+  if (openedPlain) await startAtMyPlace();
   window.addEventListener("hashchange", route);
   route();
 });
+
+// Opening the app without a link to a place: start walking at home, or at work in working hours,
+// when they're set (instead of where you last were).
+async function startAtMyPlace() {
+  const { getMyPlaces, startPlace } = await import("./places.js");
+  const start = startPlace(getMyPlaces(user));
+  if (!start) return;
+  const { lon, lat } = start.place;
+  $("loading").textContent = start.role === "home" ? "Heading home…" : "Heading to work…";
+  $("loading").style.display = "block";
+  const where = await locate(lon, lat).catch((err) => { console.warn("locate:", err); return null; });
+  $("loading").textContent = "Loading…";
+  if (!where) return;
+  const path = "#/" + where.filter(Boolean).map(encodeURIComponent).join("/");
+  history.replaceState(null, "", path);
+  resume3D = { mode: "walk", travel: "walk", lon, lat, path, outward: true, greet: start.greeting };
+}
 
 // within: the bbox of the area these shapes are shown in (default: all of them together).
 function setLevelData(L, collection, within = null) {

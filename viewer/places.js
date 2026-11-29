@@ -28,6 +28,19 @@ export function getMyPlaces(user = null) {
   try { local = JSON.parse(localStorage.getItem(STORE) || "{}"); } catch { /* none */ }
   return { ...local, ...(user?.user_metadata?.my_places || {}) };
 }
+// Where the day starts: at work in working hours (Monday to Friday, 9:00 to 17:00, the device's
+// local time), at home otherwise; the one that's set if only one is. Returns { role, place,
+// greeting } or null.
+export function startPlace(places, now = new Date()) {
+  const day = now.getDay(), hour = now.getHours() + now.getMinutes() / 60;
+  const working = day >= 1 && day <= 5 && hour >= 9 && hour < 17;
+  const role = working && places.work ? "work" : places.home ? "home" : places.work ? "work" : null;
+  if (!role) return null;
+  const place = places[role];
+  const part = hour < 5 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const where = place.name ? `${place.name}, ${place.address.split(", ")[0]}` : place.address.split(", ").slice(0, 2).join(", ");
+  return { role, place, greeting: `${part}. You're ${role === "home" ? "at home" : "at work"}: ${where}` };
+}
 function setMyPlaces(places) {
   try { localStorage.setItem(STORE, JSON.stringify(places)); } catch { /* private mode */ }
   saveRemote?.(places);

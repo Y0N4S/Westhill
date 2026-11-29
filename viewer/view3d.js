@@ -137,6 +137,7 @@ export async function open3D({ area, title, city = "", style, country = null, ad
       const at = resume.lon != null ? { ...resume, ...xyOf(active.project([resume.lon, resume.lat])) } : resume;
       active.walk.enter(at);
       if (seamless) hint(title, 2500);
+      else if (resume.greet) hint(resume.greet, 7000);
     } else if (resume?.mode === "overview") active.setOverview(resume);
     else hint("Drag to move · two fingers or right-drag to turn · pinch or scroll to zoom");
     onChange();
@@ -1393,7 +1394,18 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
         if (!r) { BODY = TRAVEL[travel].body; hint("There's no road here to drive on. Drop the car on a street.", 4000); return false; }
         p = r.p;
         if (!at?.seamless || startYaw == null) startYaw = r.yaw;
-      } else if (p) p = nearestFree(p);
+      } else if (p) {
+        const door = p;
+        p = nearestFree(p);
+        // Starting at an address (home or work): step out of the door a few metres, facing away
+        // from the building.
+        if (at?.outward && p && (p[0] !== door[0] || p[1] !== door[1])) {
+          const dx = p[0] - door[0], dy = p[1] - door[1], l = Math.hypot(dx, dy);
+          const q = [p[0] + (dx / l) * 4, p[1] + (dy / l) * 4];
+          if (free(q)) p = q;
+          startYaw = Math.atan2(-dx, dy);
+        }
+      }
       else if (mode === "bike") {                       // from the centre: ride in the right-hand lane
         const r = nearestRoad(spawn().p, 400, yaw);
         if (r && free(r.p)) { p = r.p; startYaw = r.yaw; }

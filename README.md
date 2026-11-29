@@ -10,7 +10,9 @@ Outside Canada, a city's neighbourhoods are loaded live from OpenStreetMap when 
 
 At neighbourhood and postal-code level, **View in 3D** opens a 3D model of just that area: its street map is the floor
 (cut to the area's shape, shaped by the real ground elevation) and its buildings stand at their mapped heights, each built procedurally by type (see *Procedural buildings and infrastructure* below), with procedurally grown trees, shrubs, grass and flowers in the map's green areas and along streets (see *Plants* below; the map has no individual trees, so they are representative), with address pins at postal-code level.
-Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom.
+Drag to move, two fingers or right-drag to turn, pinch or scroll to zoom. The title bar always shows the place and its city; while walking, cycling or driving beyond the area
+you opened, it follows where you are (neighbourhood and city from OpenStreetMap's Nominatim, looked up at most every
+20 s and 300 m). The controls are laid out for desktops, tablets and phones, upright and on their side.
 **Walk** switches to first person at eye height (1.7 m), keeping half a metre from walls, starting at the area's centre (on the nearest street if one
 is close): WASD or arrows plus mouse look on a computer (Shift to run, Esc to stop); left thumb to walk and right thumb
 to look on a phone. You can't walk through buildings.
@@ -297,7 +299,9 @@ python -P scripts/check_data.py viewer
 
 In the browser (with login turned off, i.e. a blank key in `viewer/config.js`), `viewer/dev/smoke.js` walks the main
 screens and reports each step: run `(await import("/dev/smoke.js")).start()` in the console, then read
-`window.smoke`. It isn't published.
+`window.smoke`. It isn't published. `viewer/dev/uicheck.js` checks the layout at the current window size (the map, 3D, walking
+with a hint, with the settings panel, with the navigation card) and lists any controls that overlap or run off
+screen: `(await import("/dev/uicheck.js")).run()`.
 
 Canada's detailed levels need Python 3 with `pip install osmium shapely`, and a Canada extract (6.5 GB) from
 [Geofabrik](https://download.geofabrik.de/north-america/canada.html).

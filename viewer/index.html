@@ -247,7 +247,11 @@
   #v3-nav button:hover { background: rgba(255, 255, 255, 0.15); }
   #v3-nav-skip { background: #2f7de1 !important; border-color: #2f7de1 !important; font-weight: 650; }
   #v3-nav-skip[hidden] { display: none; }
-  @media (max-width: 900px) { #v3-where, #v3-nav { top: 64px; width: calc(100vw - 28px); } }
+  /* Narrower screens: Where to? and the guidance card go under the title, beside the minimap. */
+  @media (max-width: 1000px) {
+    #v3-where, #v3-nav { top: 80px; left: 14px; right: 200px; width: auto; min-width: 0; transform: none; }
+    #v3-mini { top: 80px; }
+  }
 
   /* Walk / bike / car icons: drag one into the scene */
   #v3-modes {
@@ -265,8 +269,8 @@
   #v3-modes .gear { cursor: pointer; margin-top: 6px; }
   #v3-modes .gear svg { width: 24px; height: 24px; }
   #v3-settings {
-    position: absolute; right: 78px; top: 50%; transform: translateY(-50%); width: min(330px, calc(100vw - 100px));
-    max-height: calc(100vh - 120px); overflow-y: auto; background: #fff; color: var(--ink);
+    position: absolute; right: 200px; top: 50%; transform: translateY(-50%); width: min(330px, calc(100vw - 230px));
+    max-height: calc(100vh - 170px); overflow-y: auto;   /* clear of the title above and the walk button below */ background: #fff; color: var(--ink);
     border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22); font-size: 13px;
   }
   #v3-settings[hidden] { display: none; }
@@ -282,7 +286,11 @@
   #v3-settings .foot { padding: 8px 12px 12px; }
   #v3-settings .foot button { font: inherit; font-size: 12.5px; padding: 6px 10px; background: #fff; border: 1px solid #d6cfc4; cursor: pointer; }
   #v3-settings .foot button:hover { color: var(--accent); border-color: var(--accent); }
-  @media (max-width: 600px) { #v3-settings { right: 70px; top: auto; bottom: 90px; transform: none; max-height: calc(100vh - 200px); } }
+  /* Phones: settings is a sheet beside the icons; the minimap steps aside while it's open. */
+  @media (max-width: 600px) {
+    #v3-settings { left: 14px; right: 70px; width: auto; top: auto; bottom: 80px; transform: none; max-height: calc(100vh - 210px); }
+    #view3d.settings-open #v3-mini { visibility: hidden; }
+  }
   .v3-ghost { position: fixed; z-index: 50; transform: translate(-50%, -100%); pointer-events: none; cursor: grabbing;
     background: #fff; color: var(--accent); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3); }
   @media (max-width: 600px) { #v3-modes button { width: 46px; height: 46px; } #v3-modes { top: auto; bottom: 90px; transform: none; } }
@@ -309,26 +317,38 @@
     #v3-bar, #hud { padding: 6px 10px 6px 8px; gap: 8px; }
     #v3-title, #here { font-size: 16px; }
     #v3-close, #back { width: 28px; height: 28px; }
-    #v3-where, #v3-nav { top: 62px; }
-    #v3-mini { top: 116px; }
+    #v3-where, #v3-nav { top: 70px; right: 14px; }
+    #v3-mini { top: 124px; }
+    #view3d:has(#v3-nav:not([hidden])) #v3-mini { top: 196px; }   /* below the guidance card */
     #v3-nav-step { font-size: 14.5px; }
     #v3-walk, #btn3d { bottom: 18px; padding: 9px 16px; }
     #v3-hint { bottom: 70px; font-size: 12px; }
     #topright { right: 52px; }
     #account, #people, #search-open { padding: 6px 9px; }
   }
+  /* Shorter windows: the icons sit at the bottom right, under the minimap, not in the middle. */
+  @media (max-height: 760px) and (min-height: 501px) and (min-width: 601px) {
+    #v3-modes { top: auto; bottom: 80px; transform: none; }
+  }
+  @media (max-height: 640px) and (min-height: 501px) and (min-width: 601px) {
+    #v3-mini { width: 136px; height: 136px; }
+    #v3-modes button { width: 44px; height: 44px; }
+    #v3-modes svg { width: 26px; height: 26px; }
+    #v3-modes { gap: 6px; }
+  }
   /* Phones on their side and short windows: little height, so keep to the edges */
   @media (max-height: 500px) {
     #v3-bar, #hud { padding: 5px 10px 5px 8px; }
     #v3-title, #here { font-size: 15px; }
-    #v3-where, #v3-nav { top: 10px; width: min(360px, calc(100vw - 420px)); min-width: 200px; }
+    #v3-where, #v3-nav { top: 10px; left: auto; right: 132px; width: min(380px, calc(100vw - 400px)); min-width: 200px; transform: none; }
+    #view3d.settings-open #v3-mini { visibility: hidden; }
     #v3-nav .buttons { margin-top: 4px; }
     #v3-mini { top: 10px; width: 104px; height: 104px; }
     #v3-modes { top: auto; bottom: 10px; transform: none; flex-direction: row; gap: 6px; }
     #v3-modes button { width: 42px; height: 42px; }
     #v3-modes .gear { margin-top: 0; margin-left: 4px; }
     #v3-modes svg { width: 24px; height: 24px; }
-    #v3-settings { top: 10px; bottom: 62px; transform: none; max-height: none; right: 14px; }
+    #v3-settings { top: 60px; bottom: 62px; transform: none; max-height: none; right: 14px; }
     #v3-walk, #btn3d { bottom: 10px; padding: 8px 14px; font-size: 13px; }
     #v3-hint { bottom: 56px; }
     #v3-people, #v3-logout { top: auto; bottom: 62px; }

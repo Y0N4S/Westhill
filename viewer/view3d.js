@@ -123,6 +123,7 @@ export async function open3D({ area, title, city = "", style, country = null, ad
     active = { dispose() {} };
     $("v3-title").textContent = title;
     $("v3-city").textContent = city && city !== title ? city : "";   // the city, always shown in 3D
+    homeNames = { title, city };
     await buildScene({ area, mapImage, bounds, buildings, roads, water, green, landuse, pois, terrain, addresses, neighbours, onChange, onCross, country, style });
     $("v3-status").hidden = true;
     $("v3-walk").hidden = false; $("v3-modes").hidden = false; $("v3-where").hidden = !!nav;
@@ -802,6 +803,7 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     onReady: () => walk.resettle() });
   disposables.push(streamer);
   active.world = world;
+  active.areaHas = (p) => insideArea(p, areaLocal);
   active.streamer = streamer;
   active.walk = walk;
   window.walker3d = walk;     // handy for checking from the console
@@ -954,6 +956,7 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     streamer.tick(camera, clock.elapsedTime);
     nature.update(camera, clock.elapsedTime);        // wind, and which plants are drawn in full
     navTick(clock.elapsedTime);
+    placeTick(clock.elapsedTime);
     renderer.render(scene, camera);
     if (!shown) { shown = true; canvas.style.visibility = "visible"; }   // first frame of the new area
   };
@@ -1739,6 +1742,42 @@ async function replan() {
   }
 }
 let navLast = 0;
+// ---------- the place you're in, in the title (while travelling beyond the opened area) ----------
+// Inside the area you opened, its own name and city. Out beyond it (the map streams on), the
+// neighbourhood and city where you are, from OpenStreetMap's Nominatim reverse lookup: at most
+// every 20 s and only after moving 300 m, as the service asks for light use.
+let homeNames = { title: "", city: "" }, placeAt = null, placeWhen = -99, placeBusy = false;
+function showPlace(title, city) {
+  $("v3-title").textContent = title;
+  $("v3-city").textContent = city && city !== title ? city : "";
+}
+function placeTick(t) {
+  const a = active;
+  if (a && !a.walk?.on && homeNames.title && $("v3-title").textContent !== homeNames.title) { showPlace(homeNames.title, homeNames.city); placeAt = null; }
+  if (!a?.walk?.on || !a.nav || placeBusy) return;
+  const h = a.nav.here();
+  if (a.areaHas?.([h.x, h.y])) {
+    if ($("v3-title").textContent !== homeNames.title) showPlace(homeNames.title, homeNames.city);
+    placeAt = null;
+    return;
+  }
+  if (t - placeWhen < 20 || (placeAt && Math.hypot(h.x - placeAt[0], h.y - placeAt[1]) < 300)) return;
+  placeBusy = true;
+  placeWhen = t;
+  placeAt = [h.x, h.y];
+  fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&lat=${h.lat.toFixed(5)}&lon=${h.lon.toFixed(5)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      const ad = d?.address;
+      if (!ad || active !== a || !a.walk.on) return;
+      const city = ad.city || ad.town || ad.village || ad.municipality || ad.county || "";
+      const title = ad.neighbourhood || ad.suburb || ad.quarter || ad.city_district || ad.hamlet || city || homeNames.title;
+      showPlace(title, city);
+    })
+    .catch(() => {})
+    .finally(() => { placeBusy = false; });
+}
+
 function navTick(t) {
   if (!nav || !active?.walk?.on || t - navLast < 0.3) return;
   navLast = t;
@@ -1887,8 +1926,9 @@ function setupSettings() {
   });
   const syncAll = () => rows.forEach((f) => f());
   syncAll();
-  $("v3-settings-open").onclick = () => { panel.hidden = !panel.hidden; if (!panel.hidden) syncAll(); };
-  $("v3-settings-close").onclick = () => { panel.hidden = true; };
+  const showPanel = (on) => { panel.hidden = !on; $("view3d").classList.toggle("settings-open", on); if (on) syncAll(); };
+  $("v3-settings-open").onclick = () => showPanel(panel.hidden);
+  $("v3-settings-close").onclick = () => showPanel(false);
   $("v3-settings-reset").onclick = () => {
     for (const d of SETTINGS) settings[d.key] = d.def;
     saveSettings();

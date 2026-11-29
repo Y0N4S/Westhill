@@ -87,6 +87,27 @@ rebuild it after the data changes:
 python -P scripts/build_search.py viewer
 ```
 
+## My places: home and work
+
+**My places** (top right) sets your home and work ([`viewer/places.js`](viewer/places.js)). Type an exact address
+("350 Victoria Street, Toronto") or a named building or business and it's kept as you typed it, found with Nominatim.
+Type just a city, town, neighbourhood or street and a real address in it is picked for you, at random but made to look
+like somewhere a person would actually live or work:
+
+- **Home** is a numbered house or block inside residential land use on the map's tiles, away from shops and offices
+  (or an unnumbered building on a named street, where houses aren't numbered). Blocks of 4 storeys or more get a flat
+  number; a home on a high street is a flat above a shop.
+- **Work** is a real named business or office (shops, offices, banks, clinics, schools, restaurants and so on, weighted
+  by how many people they employ; not embassies), more often near the centre.
+- Home and work are kept at a plausible commute: more than 300 m apart and within about 25 km (more in big regions).
+- Every pick is checked with Nominatim's reverse lookup (it must sit on a real street) and written the way that country
+  writes addresses: number before or after the street, postcode before or after the city, province or state codes
+  ("Toronto, ON M6E 4T5", "75017 Paris", "Alter Wiesenweg 14, 13629 Berlin").
+
+**Pick another** draws again, **Show** flies there and **Clear** forgets it. Places are saved in your browser, and
+in your account when signed in. In 3D, **Where to?** shows Home and Work as soon as you click into it, so you can
+navigate to either.
+
 ## Procedural buildings and infrastructure
 
 The 3D view classifies every building and way, then builds it with parametric generators, in the spirit of

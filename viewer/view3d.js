@@ -11,6 +11,7 @@ import { buildNature, greenKind, biomeOf } from "./nature3d.js";
 import { regionOf, classifyWay } from "./classify3d.js";
 import { makeVehicles } from "./vehicles3d.js";
 import { findPlaces, planRoute, progress, fmtDist, fmtTime } from "./nav3d.js";
+import { getMyPlaces } from "./places.js";
 import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
@@ -1896,7 +1897,10 @@ function setupNav() {
     if (!items.length && note) { const li = document.createElement("li"); li.className = "note"; li.textContent = note; list.append(li); }
     list.hidden = !list.children.length;
   };
-  const pick = (r) => { input.value = ""; render([]); input.blur(); startNav(r); };
+  const pick = (r) => {
+    input.value = ""; render([]); input.blur();
+    if (r.action === "places") dispatchEvent(new Event("open-places")); else startNav(r);
+  };
   const search = async (online) => {
     const q = input.value.trim(), here = active?.nav?.here();
     if (q.length < 2 || !here) { render([]); return; }
@@ -1905,7 +1909,16 @@ function setupNav() {
     const r = await findPlaces(q, [here.lon, here.lat], active.nav.places, online).catch(() => []);
     if (t === token) render(r, online ? "Nothing found nearby." : "");
   };
-  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => search(false), 150); });
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => (input.value.trim() ? search(false) : shortcuts()), 150); });
+  // With nothing typed: Home and Work (My places), and a way to set them.
+  const shortcuts = () => {
+    const mine = getMyPlaces(window.__user || null);
+    const items = ["home", "work"].filter((r) => mine[r]).map((r) => ({ name: r === "home" ? "Home" : "Work",
+      detail: `${mine[r].name ? `${mine[r].name} · ` : ""}${mine[r].address}`, lon: mine[r].lon, lat: mine[r].lat }));
+    items.push({ name: mine.home || mine.work ? "Change home and work…" : "Set your home and work…", detail: "My places", action: "places" });
+    render(items);
+  };
+  input.addEventListener("focus", () => { if (!input.value.trim()) shortcuts(); });
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
     // Enter searches online; Enter again on the same words picks the first place found.

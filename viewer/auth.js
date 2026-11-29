@@ -81,3 +81,11 @@ function saveNow() {
 }
 addEventListener("pagehide", saveNow);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveNow(); });
+
+// Home and work (My places), kept on the account so they follow the user to any device.
+export async function saveMyPlaces(user, places) {
+  if (!sb || !user) return;
+  const { data, error } = await sb.auth.updateUser({ data: { my_places: places } });
+  if (error) console.warn("Couldn't save my places:", error.message);
+  else Object.assign(user, data.user);
+}

@@ -1,10 +1,11 @@
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 import { buildStyle } from "./style.js";
-import { requireUser, logOut, saveActivity, setExtraState } from "./auth.js";
+import { requireUser, logOut, saveActivity, setExtraState, saveMyPlaces } from "./auth.js";
 
 // Accounts: signed-out visitors go to the login page; a returning user with no place in the
 // address continues where they left off.
 const user = await requireUser();
+window.__user = user;   // My places in 3D read the account's home and work
 // Places saved by older versions: before the map covered the world there was no country (they
 // are all in Canada, version 1); before districts there was no district step (version 2).
 function savedPath(p) {
@@ -127,6 +128,10 @@ function padding(extra = 0) {
 window.map = map; // handy for poking at the map from the browser console
 import("./search.js").then((m) => m.initSearch((hash) => { location.hash = hash; }, goToPoint,
   () => { const c = map.getCenter(); return [c.lng, c.lat]; }));
+// Home and work (My places): kept on the account when signed in.
+import("./places.js").then((m) => m.initPlaces({ user, save: user ? (places) => saveMyPlaces(user, places) : null,
+  go: (lon, lat, name) => { close3DView(); goToPoint(lon, lat, name); },
+  near: () => { const c = map.getCenter(); return [c.lng, c.lat]; }, style }));
 
 // A street or address picked in the search: a pin there, and the neighbourhood (or town) it's in.
 let searchPin = null;

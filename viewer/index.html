@@ -23,11 +23,42 @@
   #back[hidden] { display: none; }
   #here { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
   #topright { position: absolute; top: 14px; right: 54px; z-index: 5; display: flex; gap: 6px; }
-  #account, #people, #search-open {
+  #account, #people, #search-open, #places-open {
     padding: 6px 11px; font: inherit; font-size: 12.5px; position: relative;
     background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(0, 0, 0, 0.12); color: var(--ink); cursor: pointer;
   }
-  #account:hover, #people:hover, #search-open:hover { color: var(--accent); }
+  #account:hover, #people:hover, #search-open:hover, #places-open:hover { color: var(--accent); }
+  #places-open { display: flex; align-items: center; gap: 5px; }
+  #places-open svg { width: 14px; height: 14px; }
+  @media (max-width: 600px) { #places-open span, #search-open span { display: none; } }
+
+  /* My places: home and work */
+  #places {
+    position: fixed; top: 50px; right: 54px; z-index: 32; width: min(380px, calc(100vw - 28px)); max-height: calc(100vh - 70px);
+    overflow-y: auto; background: #fff; color: var(--ink); border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22); font-size: 13.5px;
+  }
+  #places[hidden] { display: none; }
+  #places .head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #ece6dc; }
+  #places .head b { font-size: 15px; }
+  #places .head button { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: var(--muted); }
+  #places .intro { margin: 8px 12px 2px; color: var(--muted); font-size: 12.5px; }
+  #places .place { padding: 10px 12px; border-bottom: 1px solid #f1ede6; display: flex; flex-direction: column; gap: 6px; }
+  #places .label { display: flex; align-items: baseline; gap: 8px; }
+  #places .label .how { color: var(--muted); font-size: 11.5px; }
+  #places .now { font-weight: 600; }
+  #places .row { display: flex; gap: 6px; }
+  #places input { flex: 1; min-width: 0; padding: 8px 9px; border: 1px solid #d6cfc4; font: inherit; }
+  #places input:focus { outline: 2px solid rgba(194, 65, 12, 0.35); border-color: var(--accent); }
+  #places button.set { padding: 8px 12px; border: 0; background: var(--ink); color: #fff; font: inherit; font-weight: 650; cursor: pointer; }
+  #places button.set:hover { background: var(--accent); }
+  #places .acts { display: flex; gap: 6px; }
+  #places .acts button { padding: 5px 9px; border: 1px solid #d6cfc4; background: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+  #places .acts button:hover { border-color: var(--accent); color: var(--accent); }
+  #places .acts [hidden] { display: none; }
+  #places button:disabled, #places input:disabled { opacity: 0.55; cursor: wait; }
+  #places-status { padding: 8px 12px 12px; min-height: 1.2em; color: var(--muted); font-size: 12.5px; }
+  #places-status.error { color: #b42318; }
+  @media (max-width: 600px) { #places { right: 14px; left: 14px; width: auto; } }
   #search-open { display: flex; align-items: center; gap: 5px; }
   #search-open svg { width: 14px; height: 14px; }
 
@@ -378,12 +409,33 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
     Search
   </button>
+  <button id="places-open" type="button" title="Home and work" aria-label="My places: home and work">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg>
+    <span>My places</span>
+  </button>
   <button id="people" type="button" hidden>People <span id="people-badge" class="badge" hidden></span></button>
   <button id="account" type="button" hidden>Log out</button>
 </div>
 <div id="search" hidden>
   <input id="search-input" type="search" placeholder="Search a place or address (Enter for streets)" autocomplete="off" spellcheck="false" aria-label="Search places">
   <ul id="search-results"></ul>
+</div>
+<div id="places" hidden role="dialog" aria-label="My places">
+  <div class="head"><b>My places</b><button type="button" id="places-close" aria-label="Close">×</button></div>
+  <p class="intro">Type an address, or just a city, neighbourhood or street: a real address there is picked for you.</p>
+  <div class="place" id="places-home">
+    <div class="label"><b>Home</b><span class="how"></span></div>
+    <div class="now"></div>
+    <div class="row"><input type="search" placeholder="Home address or city" autocomplete="off" spellcheck="false" aria-label="Home address or city"><button type="button" class="set">Set</button></div>
+    <div class="acts"><button type="button" class="again">Pick another</button><button type="button" class="show">Show</button><button type="button" class="clear">Clear</button></div>
+  </div>
+  <div class="place" id="places-work">
+    <div class="label"><b>Work</b><span class="how"></span></div>
+    <div class="now"></div>
+    <div class="row"><input type="search" placeholder="Work address or city" autocomplete="off" spellcheck="false" aria-label="Work address or city"><button type="button" class="set">Set</button></div>
+    <div class="acts"><button type="button" class="again">Pick another</button><button type="button" class="show">Show</button><button type="button" class="clear">Clear</button></div>
+  </div>
+  <div id="places-status" role="status"></div>
 </div>
 <div id="tip"></div>
 <div id="loading">Loading…</div>

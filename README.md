@@ -73,6 +73,13 @@ they receive only what you type and the map points of the route, nothing about y
 All shapes come from OpenStreetMap (the world levels via Overture Maps) and are stored as plain GeoJSON in
 [`viewer/shapes/`](viewer/shapes).
 
+**Sun, sky and night** ([`viewer/sky3d.js`](viewer/sky3d.js)): the sun is where it really is over the place right
+now, worked out from the date, the time and the area's position, so walls facing it are lit and the light changes
+through the day: warm golden hour, a pink sunset, blue dusk, then night under moonlight with the sky dark and some
+windows and the shopfronts lit (more in offices than in homes; by the buildings' shader, so streamed areas light up
+too). **Time of day** in the settings fixes an hour of the place's own solar time instead (noon is when the sun is
+highest); slide it right down for **live** again.
+
 ## Search
 
 **Search** (top right, or press `/`) finds countries, regions, districts, cities and towns anywhere on the map as you

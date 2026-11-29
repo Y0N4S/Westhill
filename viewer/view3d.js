@@ -12,7 +12,8 @@ import { regionOf, classifyWay } from "./classify3d.js";
 import { makeVehicles } from "./vehicles3d.js";
 import { findPlaces, planRoute, progress, fmtDist, fmtTime } from "./nav3d.js";
 import { getMyPlaces } from "./places.js";
-import { buildingMaterial, buildingBuilder, generateBuilding, ringArea } from "./buildings3d.js";
+import { buildingMaterial, buildingBuilder, generateBuilding, ringArea, NIGHT } from "./buildings3d.js";
+import { makeSky } from "./sky3d.js";
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 
 const R = 6378137;                 // Web Mercator earth radius (metres)
@@ -52,6 +53,8 @@ const SETTINGS = [
   { key: "camSmooth", label: "Camera follow", min: 0.3, max: 2, step: 0.1, def: 1, show: (x) => (x < 0.8 ? "loose" : x > 1.3 ? "tight" : "normal") },
   { key: "fov", label: "Field of view (walking)", min: 50, max: 100, step: 1, def: 70, show: (x) => `${x}°` },
   { key: "minimap", label: "Show the minimap", toggle: true, def: true },
+  { key: "clock", label: "Time of day", min: -0.5, max: 24, step: 0.25, def: -0.5,
+    show: (x) => (x < 0 ? "live (the real sun)" : `${String(Math.floor(x) % 24).padStart(2, "0")}:${String(Math.round((x % 1) * 60)).padStart(2, "0")}`) },
 ];
 const settings = Object.fromEntries(SETTINGS.map((d) => [d.key, d.def]));
 try { Object.assign(settings, JSON.parse(localStorage.getItem("v3-settings") || "{}")); } catch { /* defaults */ }
@@ -707,11 +710,19 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
   const size = Math.max(x1 - x0, y1 - y0, 60);
   scene.fog = new THREE.Fog(SKY, size * 2.5, size * 6);
 
-  // Soft sky light plus a low sun from the south-west, so walls facing different ways shade differently.
-  scene.add(new THREE.HemisphereLight("#eef4ff", "#9c8f7d", 0.9));
+  // Soft sky light plus the sun where it really is over the place now (or at the hour chosen in
+  // the settings): golden hour, sunset, dusk and night with lit windows follow (sky3d.js).
+  const hemi = new THREE.HemisphereLight("#eef4ff", "#9c8f7d", 0.9);
+  scene.add(hemi);
   const sun = new THREE.DirectionalLight("#fff4e0", 2.6);
   sun.position.set(-size * 0.8, size * 0.9, size * 0.6);
   scene.add(sun);
+  let nbPlane = null;      // hidden while travelling: streamed chunks cover the ground round the area
+  const [bw, bs, be, bn] = area.properties.bbox;
+  const sky = makeSky({ sun, hemi, night: NIGHT, at: [(bw + be) / 2, (bs + bn) / 2], size, getHour: () => settings.clock,
+    skyTargets: () => [scene.background, scene.fog.color, ...(nbPlane ? [nbPlane.material.color] : [])] });
+  sky.refresh();
+  active.sky = sky;
 
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
@@ -751,12 +762,12 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
   // Neighbouring areas as plain ground, so it's clear where you can walk on to (their map loads
   // when you step onto them). Kept a little lower, so the area's own floor always wins at the edge.
   // They are drawn in the background colour (unlit), so they blend into the sky around the area.
-  let nbPlane = null;      // hidden while travelling: streamed chunks cover the ground round the area
   if (nbLocal.length) {
     const ex = [x0 - (x1 - x0) / 2, y0 - (y1 - y0) / 2, x1 + (x1 - x0) / 2, y1 + (y1 - y0) / 2];
     const nbGeo = keep(groundGrid(...ex, cell * 2, elevation, -0.15).geometry);
     const nbMask = keep(maskTexture(nbLocal.flatMap((n) => n.polys), ex, 1024, 1024));
     nbPlane = new THREE.Mesh(nbGeo, keep(new THREE.MeshBasicMaterial({ color: SKY, alphaMap: nbMask, alphaTest: 0.5 })));
+    sky.refresh();   // in the sky's colour
     scene.add(nbPlane);
   }
 
@@ -963,6 +974,7 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     streamer.tick(camera, clock.elapsedTime);
     nature.update(camera, clock.elapsedTime);        // wind, and which plants are drawn in full
     navTick(clock.elapsedTime);
+    sky.update(clock.elapsedTime);
     placeTick(clock.elapsedTime);
     renderer.render(scene, camera);
     if (!shown) { shown = true; canvas.style.visibility = "visible"; }   // first frame of the new area
@@ -2006,6 +2018,7 @@ function setupSettings() {
       if (!d.toggle) value.textContent = d.show(settings[d.key]);
       saveSettings();
       active?.walk?.retune?.();
+      active?.sky?.refresh();
     });
     if (d.toggle) row.append(input, name); else row.append(name, value, input);
     list.append(row);
@@ -2021,6 +2034,7 @@ function setupSettings() {
     saveSettings();
     syncAll();
     active?.walk?.retune?.();
+    active?.sky?.refresh();
   };
 }
 setupSettings();

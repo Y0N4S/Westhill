@@ -229,9 +229,14 @@ function soften(hex) {
 // ---------- material: facades drawn by the shader from the type table ----------
 const glslTable = (fn) => `vec4[${TYPE_IDS.length}](${TYPE_IDS.map((id) => `vec4(${fn(BUILDING_TYPES[id].facade).map((v) => (+v).toFixed(3)).join(",")})`).join(",")})`;
 
+// How dark it is (0 by day, 1 at night), shared by every building material: some windows and the
+// shopfronts light up as it gets dark. Set by the 3D view's sky.
+export const NIGHT = { value: 0 };
+
 export function buildingMaterial() {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = NIGHT;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
         attribute float aBase;
@@ -256,6 +261,7 @@ export function buildingMaterial() {
         varying float vStyle;
         varying float vFloor;
         varying float vSeed;
+        uniform float uNight;
         // Per building type: (bay, sill, head, side), (mode, skip, shop, finish), (glass tint, 0, 0, 0).
         const vec4 FA[${TYPE_IDS.length}] = ${glslTable((f) => [f.bay, f.sill, f.head, f.side])};
         const vec4 FB[${TYPE_IDS.length}] = ${glslTable((f) => [f.mode, f.skip || 0, f.shop ? 1 : 0, f.finish || 0])};
@@ -288,6 +294,7 @@ export function buildingMaterial() {
           vec3 lit = mix(vec3(0.55, 0.64, 0.72), vec3(0.6, 0.74, 0.76), FC[c].x);
           vec3 detailed = wall;
           float cover = 0.0;
+          float glow = 0.0;      // lit glass at night (up close; an average further away)
           float grid = max(fwidth(along / bay), fwidth(rel / max(vFloor, 0.5)));
           if (rel < 0.0) {
             // Shopfronts: glass between mullions, a sign band above, a plinth below.
@@ -299,6 +306,7 @@ export function buildingMaterial() {
             detailed = mix(wall, mix(dark, lit, 0.25 + 0.35 * cellHash(vec2(floor(along / 3.2), 3.0))), glassOn);
             detailed = mix(detailed, signCol, sign);
             cover = 0.6;
+            glow = glassOn * 0.9;
             grid = fwidth(along / 3.2);
           } else {
             float fy = fract(rel / vFloor), fx = fract(along / bay);
@@ -314,6 +322,9 @@ export function buildingMaterial() {
             float tone = cellHash(cell + 7.0);
             vec3 glass = mix(dark, lit, tone * tone * (mode == 1 ? 0.9 : 0.45));
             detailed = mix(wall, glass, win * 0.92);
+            // At night some rooms have their lights on (more in the evening than late at night).
+            float roomOn = step(cellHash(cell + 13.0), mode == 1 ? 0.3 : 0.42);
+            glow = win * roomOn * (0.55 + 0.45 * cellHash(cell + 29.0));
             cover = (head - sill) * (1.0 - 2.0 * side) * (1.0 - B.y);
             if (mode == 1) { detailed = mix(wall * 0.72, glass, win); cover = 0.85; }
             if (mode == 3) cover = 0.0;
@@ -336,9 +347,15 @@ export function buildingMaterial() {
             }
           }
           vec3 average = mix(wall, mix(dark, lit, 0.3), cover);
-          diffuseColor.rgb = mix(detailed, average, clamp(grid * 2.0 - 0.5, 0.0, 1.0));
+          float far = clamp(grid * 2.0 - 0.5, 0.0, 1.0);
+          diffuseColor.rgb = mix(detailed, average, far);
+          if (uNight > 0.0) {
+            float g = mix(glow, cover * (rel < 0.0 ? 0.55 : 0.36), far) * uNight;
+            vec3 warm = mix(vec3(1.0, 0.78, 0.45), vec3(0.95, 0.9, 0.78), seed);
+            totalEmissiveRadiance += warm * g;
+          }
         }`);
   };
-  mat.customProgramCacheKey = () => "buildings-v6";
+  mat.customProgramCacheKey = () => "buildings-v7";
   return mat;
 }

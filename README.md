@@ -117,6 +117,13 @@ like somewhere a person would actually live or work:
 the door: at work in working hours (Monday to Friday, 9:00 to 17:00, your device's time), at home otherwise (or at
 whichever one is set), with a greeting. A link to a place still opens that place.
 
+**Commute in one tap:** in 3D, a blue **Go to work** or **Go home** button sits in the **Where to?** bar: home
+when you're at work (or it's afternoon or evening), to work when you're at home (or on a weekday morning). Tapping
+it picks the way to travel for the distance (walking under about 1.2 km, cycling under 4 km, driving further;
+already on the bike or in the car, you stay in it), sets off from where you are (or from your door, if you weren't
+travelling and it's in the area), plans the route and guides you there: "You've arrived at work", "You're home".
+Home and Work in the Where to? list do the same.
+
 **Pick another** draws again, **Show** flies there and **Clear** forgets it. Places are saved in your browser, and
 in your account when signed in. In 3D, **Where to?** shows Home and Work as soon as you click into it, so you can
 navigate to either.

@@ -853,6 +853,22 @@ async function buildScene({ area, mapImage, bounds, buildings, roads, water, gre
     } else if (walk.on && walk.travel() === mode) { walk.exit(); return; }    // clicking the one in use stops
     walk.enter(at, mode);
   };
+  // Set off on a journey (the commute): carry on from where you are in another way of travel, or,
+  // not travelling yet, from `from` ([lon, lat], your door) if it's in this area, else the middle.
+  // Falls back to the bike, then walking, where there's no road for the car. Returns the way used.
+  active.setOff = (mode, from = null) => {
+    let at = null;
+    if (walk.on) at = { ...walk.state() };
+    else if (from) {
+      const p = project(from);
+      if (insideArea(p, areaLocal)) at = { x: p[0], y: p[1], outward: true };
+    }
+    for (const m of mode === "drive" ? ["drive", "bike", "walk"] : mode === "bike" ? ["bike", "walk"] : ["walk"]) {
+      if (walk.on && walk.travel() === m) return m;
+      if (walk.enter(at, m) !== false) return m;
+    }
+    return walk.travel();
+  };
 
   // ---- navigation in this area ----
   const routeGroup = new THREE.Group();
@@ -1803,6 +1819,53 @@ function makeWalker({ scene, world, camera, canvas, controls, areaLocal, nbLocal
 
 // ---------- navigation: "Where to?", the route and its guidance ----------
 const navEl = (id) => document.getElementById(id);
+// ---------- the commute: one tap to go to work, or home ----------
+// Which way you're going: home if you're at work (or it's afternoon or evening), to work if you're
+// at home (or it's a weekday morning); the one that's set if only one is.
+function commuteRole(mine, here) {
+  const near = (r) => mine[r] && distLL([here.lon, here.lat], [mine[r].lon, mine[r].lat]) < 250;
+  const now = new Date(), day = now.getDay(), h = now.getHours();
+  let role = near("work") ? "home" : near("home") ? "work" : day >= 1 && day <= 5 && h >= 5 && h < 13 ? "work" : "home";
+  if (!mine[role]) role = role === "home" ? "work" : "home";
+  return mine[role] ? role : null;
+}
+const distLL = ([lon1, lat1], [lon2, lat2]) => {
+  const k = Math.PI / 180, x = (lon2 - lon1) * k * Math.cos(((lat1 + lat2) / 2) * k), y = (lat2 - lat1) * k;
+  return Math.hypot(x, y) * 6371000;
+};
+let commuteShown = -1;
+function renderCommute(t = 0) {
+  const btn = navEl("v3-commute");
+  if (!btn || (t && t - commuteShown < 1)) return;
+  commuteShown = t;
+  const here = active?.nav?.here(), mine = getMyPlaces(window.__user || null);
+  const role = here && commuteRole(mine, here);
+  btn.hidden = !role;
+  if (!role) return;
+  btn.dataset.role = role;
+  btn.querySelector("span").textContent = role === "home" ? "Go home" : "Go to work";
+  btn.title = `${role === "home" ? "Go home" : "Go to work"}: ${mine[role].name ? `${mine[role].name}, ` : ""}${mine[role].address}`;
+}
+// The way to travel for the distance (as the crow flies): walk under about 1.2 km, cycle under
+// 4 km, drive further. Already on the bike or in the car, you stay in it (unless a bike ride would be
+// over 15 km).
+function commuteMode(d) {
+  const now = active?.walk?.on ? active.walk.travel() : null;
+  if (now === "drive" || (now === "bike" && d < 15000)) return now;
+  return d < 1200 ? "walk" : d < 4000 ? "bike" : "drive";
+}
+async function commute(role = navEl("v3-commute")?.dataset.role) {
+  const a = active, mine = getMyPlaces(window.__user || null), dest = mine[role];
+  if (!a?.nav || !dest) return;
+  const other = mine[role === "home" ? "work" : "home"];
+  const from = !a.walk.on && other ? [other.lon, other.lat] : null;
+  const here = from ? { lon: from[0], lat: from[1] } : a.nav.here();
+  const d = distLL([here.lon, here.lat], [dest.lon, dest.lat]);
+  const used = a.setOff(commuteMode(d), from);
+  hint(`${role === "home" ? "Heading home" : "Off to work"} ${used === "drive" ? "by car" : used === "bike" ? "by bike" : "on foot"}: ${fmtDist(d)} away`, 4000);
+  await startNav({ name: role === "home" ? "home" : "work", detail: dest.address, lon: dest.lon, lat: dest.lat, commute: role });
+}
+
 async function startNav(dest) {
   const a = active;
   if (!a?.nav) return;
@@ -1841,6 +1904,7 @@ function showPlace(title, city) {
 }
 function placeTick(t) {
   const a = active;
+  if (!navEl("v3-where")?.hidden) renderCommute(t);
   if (a && !a.walk?.on && homeNames.title && $("v3-title").textContent !== homeNames.title) { showPlace(homeNames.title, homeNames.city); placeAt = null; }
   if (!a?.walk?.on || !a.nav || placeBusy) return;
   const h = a.nav.here();
@@ -1887,7 +1951,8 @@ function renderNav() {
   const step = navEl("v3-nav-step"), meta = navEl("v3-nav-meta");
   navEl("v3-nav-skip").hidden = nav.arrived || (!nav.route && !nav.error);   // no route (another continent)? you can still skip
   if (nav.arrived) {
-    step.textContent = `You've arrived at ${nav.dest.name}`;
+    step.textContent = nav.dest.commute === "home" ? "You're home" : nav.dest.commute === "work" ? "You've arrived at work"
+      : `You've arrived at ${nav.dest.name}`;
     meta.textContent = "";
     return;
   }
@@ -1925,7 +1990,7 @@ function setupNav() {
   };
   const pick = (r) => {
     input.value = ""; render([]); input.blur();
-    if (r.action === "places") dispatchEvent(new Event("open-places")); else startNav(r);
+    if (r.action === "places") dispatchEvent(new Event("open-places")); else if (r.commute) commute(r.commute); else startNav(r);
   };
   const search = async (online) => {
     const q = input.value.trim(), here = active?.nav?.here();
@@ -1940,11 +2005,13 @@ function setupNav() {
   const shortcuts = () => {
     const mine = getMyPlaces(window.__user || null);
     const items = ["home", "work"].filter((r) => mine[r]).map((r) => ({ name: r === "home" ? "Home" : "Work",
-      detail: `${mine[r].name ? `${mine[r].name} · ` : ""}${mine[r].address}`, lon: mine[r].lon, lat: mine[r].lat }));
+      detail: `${mine[r].name ? `${mine[r].name} · ` : ""}${mine[r].address}`, lon: mine[r].lon, lat: mine[r].lat, commute: r }));
     items.push({ name: mine.home || mine.work ? "Change home and work…" : "Set your home and work…", detail: "My places", action: "places" });
     render(items);
   };
   input.addEventListener("focus", () => { if (!input.value.trim()) shortcuts(); });
+  navEl("v3-commute").onclick = () => commute();
+  addEventListener("my-places", () => renderCommute());
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
     // Enter searches online; Enter again on the same words picks the first place found.
